@@ -30,6 +30,52 @@ func montar(ui_node: Node, brain_node: Node, v: VBoxContainer) -> void:
 	brain = brain_node
 	raiz = v
 
+	if OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular"):
+		ui._section(v, "Conexão Direta via Wi-Fi (Celular ↔ PC)")
+		ui._hint(v, "Por padrão, o Zenith funciona 100% sozinho no celular! Se quiser conectar ao Zenith aberto no seu computador pelo Wi-Fi de casa, digite o IP do PC abaixo.")
+		var p_wifi := PanelContainer.new()
+		p_wifi.add_theme_stylebox_override("panel", ui._panel_style(ui.BG_SURFACE_2, 10, ui.BORDER, 1))
+		v.add_child(p_wifi)
+		var pad_w := MarginContainer.new()
+		for s in ["left", "right", "top", "bottom"]:
+			pad_w.add_theme_constant_override("margin_" + s, 12)
+		p_wifi.add_child(pad_w)
+		var box_w := VBoxContainer.new()
+		box_w.add_theme_constant_override("separation", 8)
+		pad_w.add_child(box_w)
+		var edt_ip := LineEdit.new()
+		edt_ip.placeholder_text = "IP do PC (ex: 192.168.0.15) — deixe vazio p/ usar só no celular"
+		if brain and brain.has_method("obter_ip_servidor_salvo"):
+			edt_ip.text = brain.obter_ip_servidor_salvo()
+		box_w.add_child(edt_ip)
+		var lbl_wifi := Label.new()
+		lbl_wifi.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl_wifi.add_theme_font_size_override("font_size", 11)
+		var conectado_pc: bool = brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain()
+		lbl_wifi.text = "🟢 Conectado ao PC!" if conectado_pc else "🟢 Modo 100% Celular ativo (não depende de PC)."
+		lbl_wifi.add_theme_color_override("font_color", ui.GREEN)
+		box_w.add_child(lbl_wifi)
+		var row_w := HBoxContainer.new()
+		row_w.add_theme_constant_override("separation", 8)
+		box_w.add_child(row_w)
+		var btn_con: Button = ui._make_button("Conectar ao PC", ui.CYAN, ui.CYAN_DIM, Color("04141a"))
+		btn_con.pressed.connect(func():
+			var ip_txt := edt_ip.text.strip_edges()
+			if ip_txt.is_empty():
+				lbl_wifi.text = "Digite o IP do PC primeiro (ex: 192.168.0.15)."
+				return
+			if brain and brain.has_method("definir_servidor"):
+				brain.definir_servidor(ip_txt)
+				lbl_wifi.text = "🔄 Tentando conectar ao PC em " + ip_txt + ":8765...")
+		row_w.add_child(btn_con)
+		var btn_local: Button = ui._make_button("Usar 100% no Celular", ui.BG_SURFACE_3, ui.BG_SURFACE_2, ui.TEXT_PRIMARY)
+		btn_local.pressed.connect(func():
+			edt_ip.text = ""
+			if brain and brain.has_method("desativar_servidor_pc"):
+				brain.desativar_servidor_pc()
+			lbl_wifi.text = "🟢 Modo 100% Celular ativo (sem depender do PC)!")
+		row_w.add_child(btn_local)
+
 	ui._section(v, "Ponte por E-mail (Celular ↔ PC)")
 	ui._hint(v, "Conecte seu celular ao computador pelo seu próprio e-mail pessoal. Funciona de qualquer lugar (em casa no Wi-Fi ou na rua pelo 4G), sem nenhum servidor intermediário e 100% anônimo.")
 
@@ -130,9 +176,11 @@ func montar(ui_node: Node, brain_node: Node, v: VBoxContainer) -> void:
 	pedir_dados()
 
 func pedir_dados() -> void:
-	if brain.has_method("email_ponte_pedir"):
+	if brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain() and brain.has_method("email_ponte_pedir"):
 		brain.email_ponte_pedir()
 	else:
+		lbl_status.text = "⚪ Ponte desativada (Zenith rodando 100% no celular)."
+		lbl_status.add_theme_color_override("font_color", ui.TEXT_MUTED)
 		_carregar_local()
 
 func _ao_trocar_provedor(idx: int) -> void:
@@ -145,20 +193,26 @@ func _ao_trocar_provedor(idx: int) -> void:
 			pass
 
 func _testar() -> void:
-	lbl_status.text = "⏳ Testando conexão com os servidores de e-mail..."
-	lbl_status.add_theme_color_override("font_color", ui.CYAN)
 	var cfg = _obter_formulario()
-	if brain.has_method("email_ponte_testar"):
+	if String(cfg.get("email", "")).is_empty() or String(cfg.get("senha_app", "")).is_empty():
+		lbl_status.text = "⚠ Preencha o e-mail e a senha de app de 16 letras antes de testar."
+		lbl_status.add_theme_color_override("font_color", ui.RED)
+		return
+	if brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain() and brain.has_method("email_ponte_testar"):
+		lbl_status.text = "⏳ Testando conexão com os servidores de e-mail..."
+		lbl_status.add_theme_color_override("font_color", ui.CYAN)
 		brain.email_ponte_testar(cfg)
 	else:
-		lbl_status.text = "ℹ️ Cérebro não conectado ao PC. Salve no celular."
+		_salvar_local(cfg)
+		lbl_status.text = "✅ Dados salvos no celular! Para testar IMAP/SMTP ao vivo, conecte ao PC ou configure o mesmo e-mail no Zenith do computador."
+		lbl_status.add_theme_color_override("font_color", ui.GREEN)
 
 func _salvar() -> void:
 	var cfg = _obter_formulario()
 	_salvar_local(cfg)
-	if brain.has_method("email_ponte_salvar"):
+	if brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain() and brain.has_method("email_ponte_salvar"):
 		brain.email_ponte_salvar(cfg)
-	lbl_status.text = "✅ Configurações salvas!"
+	lbl_status.text = "✅ Configurações salvas neste aparelho!"
 	lbl_status.add_theme_color_override("font_color", ui.GREEN)
 
 func _obter_formulario() -> Dictionary:

@@ -32,12 +32,12 @@
     "tamanho": 12782131
   },
   "android": {
-    "versao": "1.27",
+    "versao": "1.28",
     "arquivo": "Zenith.apk",
-    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.27",
-    "sha256": "b630aee08f97592783f2689dc682a540772c3877453db042058d14cbca9034c9",
-    "tamanho": 46908894,
-    "notas": "Zenith v1.27 (Etapa 1): Tela inicial unica com animacao limpa (sem borda quadrada preta), Boas-vindas apenas no primeiro uso (salvo em disco), voz nativa pt-BR restaurada no Android, API Gemini corrigida (gemini-2.5-flash + gemini-3.5-flash-lite) e Modo Janelinha PiP sempre acima do chat."
+    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.28",
+    "sha256": "bad2fc8e8aefb26965d7c5bf08e078fd1a74133711511e9a90eb49f8b90404c7",
+    "tamanho": 46839157,
+    "notas": "Zenith v1.28 (Base Funcional 6fac25c Restaurada + Zenith 1.0 Exclusivo): 1 unica tela inicial animada (sem duplicata Android 12+), Boas-vindas so na 1a vez, API Gemini/Groq/OpenAI/Claude com teste real ao vivo e autodescoberta de modelos, Conexao limpa 100% celular + Wi-Fi PC + Ponte E-mail destravada, Voz pt-BR nativa e novo sistema de sons e transicoes suaves em botoes, menus e microfone."
   },
   "vrm": {
     "versao": "1.0",
@@ -47,6 +47,6 @@
     "tamanho": 16383668,
     "notas": "Avatar 3D oficial humanoide VRM da Zenith criado pelo Anderson com textura personalizada esmeralda steampunk."
   },
-  "version": "1.27",
-  "notes": "Zenith v1.27 (Etapa 1): Tela inicial unica animada, Boas-vindas so na primeira vez, voz pt-BR no Android corrigida, API Gemini atualizada e Modo Janelinha PiP acima do chat."
+  "version": "1.28",
+  "notes": "Zenith v1.28: Base funcional restaurada com avatar Zenith 1.0 exclusivo, 1 tela inicial animada, API e Conexao corrigidas, voz pt-BR e sons/animacoes suaves de interface e microfone."
 }

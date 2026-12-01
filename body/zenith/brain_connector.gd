@@ -65,6 +65,7 @@ const CONFIG_LOCAL_PATH := "user://config_mobile.json"
 var _http_ai: HTTPRequest = null
 var _http_test: HTTPRequest = null
 var _http_search: HTTPRequest = null
+var _http_models: HTTPRequest = null
 var _termo_busca_pendente: String = ""
 var _texto_usuario_pendente: String = ""
 var _historico_mobile: Array = []
@@ -75,6 +76,9 @@ var _standalone_timer: float = 0.0
 var _standalone_inicializado: bool = false
 var _ai_respondendo: bool = false
 var _provedor_atual: String = "gemini"
+var _fila_testes: Array = []
+var _teste_atual: Dictionary = {}
+var _gemini_descobriu_modelos: bool = false
 
 func _ready():
 	websocket.inbound_buffer_size = TAMANHO_MAXIMO_MENSAGEM
@@ -98,10 +102,21 @@ func _ready():
 	add_child(_http_test)
 	_http_test.request_completed.connect(_ao_resposta_http_test)
 	
+	_http_models = HTTPRequest.new()
+	_http_models.name = "HttpModels"
+	_http_models.timeout = 12.0
+	add_child(_http_models)
+	_http_models.request_completed.connect(_ao_resposta_http_models)
+	
 	_carregar_config_mobile()
 	_carregar_historico_mobile()
 	
-	_try_connect()
+	if _modo_celular() and not tem_servidor_pc_configurado():
+		# No celular sem PC configurado: inicia direto no modo autônomo local (sem tentar localhost:8765 à toa)
+		_standalone_inicializado = true
+		_iniciar_modo_standalone.call_deferred()
+	else:
+		_try_connect()
 	_iniciar_ponte_android()
 
 # Modo celular: só no Android (ou --layout-celular, para testar no PC). No PC normal o cérebro local NUNCA liga.
@@ -114,28 +129,48 @@ func _cerebro_local() -> bool:
 func is_connected_to_brain() -> bool:
 	return websocket != null and websocket.get_ready_state() == WebSocketPeer.STATE_OPEN
 
-func _obter_url_servidor() -> String:
+func obter_ip_servidor_salvo() -> String:
 	if FileAccess.file_exists("user://servidor_ip.txt"):
 		var f = FileAccess.open("user://servidor_ip.txt", FileAccess.READ)
 		if f:
-			var txt = f.get_as_text().strip_edges()
-			if not txt.is_empty():
-				if not txt.begins_with("ws://") and not txt.begins_with("wss://"):
-					txt = "ws://" + txt
-				if not ":" in txt.substr(6):
-					txt += ":8765"
-				return txt
+			return f.get_as_text().strip_edges()
+	return ""
+
+func tem_servidor_pc_configurado() -> bool:
+	if not _modo_celular():
+		return true
+	var txt := obter_ip_servidor_salvo().to_lower()
+	if txt.is_empty() or "localhost" in txt or "127.0.0.1" in txt:
+		return false
+	return true
+
+func _obter_url_servidor() -> String:
+	var txt := obter_ip_servidor_salvo()
+	if not txt.is_empty():
+		if not txt.begins_with("ws://") and not txt.begins_with("wss://"):
+			txt = "ws://" + txt
+		if not ":" in txt.substr(6):
+			txt += ":8765"
+		return txt
 	return "ws://localhost:8765"
 
 func definir_servidor(ip_ou_url: String) -> void:
+	var limpo := ip_ou_url.strip_edges()
 	var f = FileAccess.open("user://servidor_ip.txt", FileAccess.WRITE)
 	if f:
-		f.store_string(ip_ou_url.strip_edges())
+		f.store_string(limpo)
 	if websocket:
 		websocket.close()
 	_was_open = false
+	if _modo_celular() and not tem_servidor_pc_configurado():
+		_standalone_inicializado = true
+		_iniciar_modo_standalone()
+		return
 	_reconnect_cooldown = 0.2
 	_try_connect()
+
+func desativar_servidor_pc() -> void:
+	definir_servidor("")
 
 func _try_connect():
 	var url = _obter_url_servidor()
@@ -177,17 +212,19 @@ func _process(delta):
 			print("[Zenith/Corpo] Cérebro desconectou (código %d, motivo '%s')." % [code, reason])
 			emit_signal("akira_connection_changed", false)
 		
-		# Modo Celular Standalone: após 0.8s sem conexão, assume o comando localmente
+		# Modo Celular Standalone: se o servidor PC não responder em 1.0s, assume o comando localmente
 		if not _standalone_inicializado and _modo_celular():
 			_standalone_timer += delta
-			if _standalone_timer >= 0.8:
+			if _standalone_timer >= 1.0:
 				_standalone_inicializado = true
 				_iniciar_modo_standalone()
 		
-		_reconnect_cooldown -= delta
-		if _reconnect_cooldown <= 0.0:
-			_reconnect_cooldown = 3.0
-			_try_connect()
+		# Só tenta reconectar via WebSocket se for PC ou se o usuário tiver informado um IP real do PC no celular
+		if not _modo_celular() or tem_servidor_pc_configurado():
+			_reconnect_cooldown -= delta
+			if _reconnect_cooldown <= 0.0:
+				_reconnect_cooldown = 4.0
+				_try_connect()
 
 # ============================================================
 #  MODO CELULAR STANDALONE (100% no celular, nada fora)
@@ -195,6 +232,7 @@ func _process(delta):
 var _config_mobile: Dictionary = {
 	"active_ai": "gemini",
 	"onboarding_done": false,
+	"voice_enabled": true,
 	"persona_name": "Zenith",
 	"user_name": "",
 	"persona_description": "",
@@ -206,6 +244,7 @@ var _config_mobile: Dictionary = {
 func _iniciar_modo_standalone() -> void:
 	print("[Zenith/Corpo] 📱 Modo Standalone Celular ativo (100% no aparelho).")
 	_carregar_config_mobile()
+	emit_signal("akira_connection_changed", true)
 	_emitir_configuracoes_mobile()
 	_emitir_conversas_mobile()
 	_emitir_chaves_locais()
@@ -253,6 +292,7 @@ func _emitir_configuracoes_mobile() -> void:
 		"user_name": str(_config_mobile.get("user_name", "")),
 		"persona_description": str(_config_mobile.get("persona_description", "")),
 		"onboarding_done": bool(_config_mobile.get("onboarding_done", false)),
+		"voice_enabled": bool(_config_mobile.get("voice_enabled", true)),
 		"active_ai": _provedor_atual,
 		"_ai_ui": {
 			"entradas": entradas,
@@ -580,6 +620,7 @@ func _despachar_ia(prov: String, chave: String, prompt_final: String) -> void:
 	match prov:
 		"gemini":
 			_gemini_modelo_idx = 0
+			_gemini_descobriu_modelos = false
 			_enviar_gemini(chave, prompt_final)
 		"groq":
 			_enviar_openai_compativel("https://api.groq.com/openai/v1/chat/completions", chave, "llama-3.3-70b-versatile", prompt_final)
@@ -594,6 +635,7 @@ func _despachar_ia(prov: String, chave: String, prompt_final: String) -> void:
 			_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", chave, "meta-llama/llama-3.3-70b-instruct:free", prompt_final)
 		_:
 			_gemini_modelo_idx = 0
+			_gemini_descobriu_modelos = false
 			_enviar_gemini(chave, prompt_final)
 
 func _enviar_gemini(chave: String, prompt_atual: String) -> void:
@@ -701,25 +743,32 @@ func _ao_resposta_http_ai(result: int, response_code: int, headers: PackedString
 			if err_obj is Dictionary and err_obj.has("message"):
 				raw_msg = str(err_obj["message"])
 		
-		# Fallback automático de modelos do Gemini caso o modelo não exista ou tenha sido descontinuado
-		var raw_low = raw_msg.to_lower()
-		var erro_modelo = (response_code == 404 or "not found" in raw_low or "no longer available" in raw_low or "deprecated" in raw_low or "is not supported" in raw_low)
+		# Fallback automático de modelos do Gemini caso o modelo tenha mudado, não exista ou bata cota por modelo (429)
+		var raw_low := raw_msg.to_lower()
+		var erro_modelo := (response_code == 404 or response_code == 429 or "not found" in raw_low or "no longer available" in raw_low or "deprecated" in raw_low or "is not supported" in raw_low)
 		if _gemini_tentando and erro_modelo:
 			if _gemini_modelo_idx + 1 < _modelos_gemini.size():
 				_gemini_modelo_idx += 1
 				var prox_mod = _modelos_gemini[_gemini_modelo_idx]
-				print("[Zenith/Gemini] Modelo anterior indisponível. Tentando modelo fallback: ", prox_mod)
+				print("[Zenith/Gemini] Tentando próximo modelo fallback: ", prox_mod)
+				_ai_respondendo = true
 				_enviar_gemini(_gemini_chave_atual, _gemini_prompt_atual)
 				return
+			elif not _gemini_descobriu_modelos and response_code != 429:
+				_gemini_descobriu_modelos = true
+				var url_m := "https://generativelanguage.googleapis.com/v1beta/models?key=" + _gemini_chave_atual.strip_edges()
+				if _http_models.request(url_m) == OK:
+					_ai_respondendo = true
+					return
 		_gemini_tentando = false
 		
 		var msg_erro = "⚠ Erro na IA (código %d)." % response_code
 		if not raw_msg.is_empty():
 			msg_erro = "⚠ " + raw_msg
-		if response_code == 400 or response_code == 401 or response_code == 403:
-			msg_erro = "❌ A chave de IA informada foi recusada pelo provedor (código %d). Confira a chave em ⚙ > Chaves de IA." % response_code
+		if response_code == 401 or response_code == 403 or "api_key_invalid" in raw_low or "api key not valid" in raw_low:
+			msg_erro = "❌ A chave de IA informada foi recusada pelo provedor (código %d). Confira a chave em ⚙ > Chaves & IAs." % response_code
 		elif response_code == 429:
-			msg_erro = "⏳ O provedor atingiu o limite de requisições por minuto. Aguarde um instante e tente novamente."
+			msg_erro = "⏳ Limite gratuito de requisições atingido neste minuto. Aguarde alguns segundos e tente novamente."
 		_entregar_resposta_ia(msg_erro)
 		return
 	
@@ -763,6 +812,8 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	_salvar_historico_mobile()
 	
 	emit_signal("akira_chat_message", "ai", resposta)
+	if Engine.get_main_loop() and get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("msg_in")
 	
 	var r_lower = resposta.to_lower()
 	var emo_escolhida = "happy"
@@ -827,6 +878,8 @@ func _ao_resposta_sem_chave() -> void:
 	_entregar_resposta_ia(msg)
 
 func _falar_tts(texto: String) -> void:
+	if not bool(_config_mobile.get("voice_enabled", true)):
+		return
 	var limpo = _limpar_texto_para_tts(texto)
 	if limpo.is_empty():
 		return
@@ -835,16 +888,12 @@ func _falar_tts(texto: String) -> void:
 		DisplayServer.tts_stop()
 	if _audio_player_el != null and is_instance_valid(_audio_player_el) and _audio_player_el.playing:
 		_audio_player_el.stop()
-
-	# 1. Verifica se usuário configurou chave do ElevenLabs
 	var chaves = _carregar_chaves_locais_dict()
 	if chaves.has("elevenlabs") and not chaves["elevenlabs"].is_empty():
 		var k = str(chaves["elevenlabs"][0]).strip_edges()
 		if not k.is_empty():
 			_falar_elevenlabs(limpo, k)
 			return
-
-	# 2. Fallback para TTS nativo brasileiro (pt-BR)
 	_falar_tts_nativo_brasil(limpo)
 
 func _falar_elevenlabs(texto: String, api_key: String) -> void:
@@ -852,22 +901,14 @@ func _falar_elevenlabs(texto: String, api_key: String) -> void:
 		_eleven_http = HTTPRequest.new()
 		add_child(_eleven_http)
 		_eleven_http.request_completed.connect(_ao_elevenlabs_resposta)
-
-	var voice_id = "21m00Tcm4TlvDq8ikWAM" # Rachel / Multilingual
+	var voice_id = "21m00Tcm4TlvDq8ikWAM"
 	var url = "https://api.elevenlabs.io/v1/text-to-speech/" + voice_id
-	var headers = PackedStringArray([
-		"xi-api-key: " + api_key,
-		"Content-Type: application/json"
-	])
-	var body = JSON.stringify({
-		"text": texto,
-		"model_id": "eleven_multilingual_v2"
-	})
-	var err = _eleven_http.request(url, headers, HTTPClient.METHOD_POST, body)
-	if err != OK:
+	var headers = PackedStringArray(["xi-api-key: " + api_key, "Content-Type: application/json"])
+	var body = JSON.stringify({"text": texto, "model_id": "eleven_multilingual_v2"})
+	if _eleven_http.request(url, headers, HTTPClient.METHOD_POST, body) != OK:
 		_falar_tts_nativo_brasil(texto)
 
-func _ao_elevenlabs_resposta(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+func _ao_elevenlabs_resposta(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if response_code == 200 and body.size() > 100:
 		if _audio_player_el == null or not is_instance_valid(_audio_player_el):
 			_audio_player_el = AudioStreamPlayer.new()
@@ -877,7 +918,6 @@ func _ao_elevenlabs_resposta(result: int, response_code: int, _headers: PackedSt
 		_audio_player_el.stream = mp3
 		_audio_player_el.play()
 	else:
-		print("[Zenith/ElevenLabs] Falhou (código %d). Usando voz nativa pt-BR." % response_code)
 		_falar_tts_nativo_brasil(_ultimo_texto_tts)
 
 func _falar_tts_nativo_brasil(limpo: String, tentativa: int = 0) -> void:
@@ -886,13 +926,9 @@ func _falar_tts_nativo_brasil(limpo: String, tentativa: int = 0) -> void:
 	if DisplayServer.tts_is_speaking():
 		DisplayServer.tts_stop()
 	var voz_escolhida := ""
-
-	# 1) Tenta diretamente o idioma pt-BR (retorna PackedStringArray de IDs)
 	var vozes_pt_br = DisplayServer.tts_get_voices_for_language("pt-BR")
 	if vozes_pt_br.size() > 0:
 		voz_escolhida = str(vozes_pt_br[0])
-
-	# 2) Procura voz brasileira nos dicionários de tts_get_voices() (Array[Dictionary] no Godot 4)
 	if voz_escolhida.is_empty():
 		var vozes = DisplayServer.tts_get_voices()
 		for item in vozes:
@@ -907,8 +943,6 @@ func _falar_tts_nativo_brasil(limpo: String, tentativa: int = 0) -> void:
 			if not vid.is_empty() and ("pt-br" in desc or "pt_br" in desc or "por-bra" in desc or "por_bra" in desc or "brasil" in desc or "brazil" in desc or "cbr" in desc):
 				voz_escolhida = vid
 				break
-
-	# 3) Fallback: qualquer voz 'pt' / 'por' que NÃO seja pt-PT
 	if voz_escolhida.is_empty():
 		var vozes_pt = DisplayServer.tts_get_voices_for_language("pt")
 		for v in vozes_pt:
@@ -918,26 +952,18 @@ func _falar_tts_nativo_brasil(limpo: String, tentativa: int = 0) -> void:
 				break
 		if voz_escolhida.is_empty() and vozes_pt.size() > 0:
 			voz_escolhida = str(vozes_pt[0])
-
-	# 4) Último recurso: primeira voz disponível no aparelho
 	if voz_escolhida.is_empty():
 		var todas = DisplayServer.tts_get_voices()
 		if todas.size() > 0:
 			var first = todas[0]
 			voz_escolhida = str(first.get("id", "")) if first is Dictionary else str(first)
-
 	if not voz_escolhida.is_empty():
-		print("[Zenith/TTS] Falando com voz: ", voz_escolhida)
 		DisplayServer.tts_speak(limpo, voz_escolhida, 100, 1.0, 1.0)
 	elif tentativa < 2:
-		# No Android o motor TextToSpeech pode terminar de inicializar de forma assíncrona nos primeiros segundos
 		get_tree().create_timer(0.8).timeout.connect(func(): _falar_tts_nativo_brasil(limpo, tentativa + 1))
-	else:
-		print("[Zenith/TTS] Nenhuma voz TTS encontrada no dispositivo.")
 
 func _limpar_texto_para_tts(texto: String) -> String:
 	var s := texto
-	# Remove blocos de código e markdown sem apagar as palavras em negrito
 	var rx_code := RegEx.new()
 	rx_code.compile("```[\\s\\S]*?```|`[^`]+`")
 	s = rx_code.sub(s, "", true)
@@ -948,19 +974,76 @@ func _limpar_texto_para_tts(texto: String) -> String:
 	s = s.replace("*", "")
 	return s.strip_edges()
 
+func _ao_resposta_http_models(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result == HTTPRequest.RESULT_SUCCESS and response_code == 200:
+		var parsed = JSON.parse_string(body.get_string_from_utf8())
+		if parsed is Dictionary and parsed.has("models"):
+			var candidato := ""
+			for m in parsed["models"]:
+				if m is Dictionary:
+					var m_nome := str(m.get("name", "")).replace("models/", "")
+					var metodos = m.get("supportedGenerationMethods", [])
+					if metodos is Array and "generateContent" in metodos and "gemini" in m_nome and not ("tts" in m_nome or "image" in m_nome or "embedding" in m_nome):
+						if "flash" in m_nome:
+							candidato = m_nome
+							break
+						elif candidato == "":
+							candidato = m_nome
+			if candidato != "":
+				_modelos_gemini = [candidato]
+				_gemini_modelo_idx = 0
+				_enviar_gemini(_gemini_chave_atual, _gemini_prompt_atual)
+				return
+	_ai_respondendo = false
+	_gemini_tentando = false
+	_entregar_resposta_ia("⚠ Não encontrei um modelo Gemini compatível disponível para esta chave no momento.")
+
 func _testar_chaves_locais() -> void:
 	var chaves = _carregar_chaves_locais_dict()
-	if chaves.is_empty():
-		emit_signal("chaves_teste_fim")
-		return
+	_fila_testes.clear()
 	for prov in chaves:
 		for i in range(chaves[prov].size()):
-			var k = str(chaves[prov][i])
-			emit_signal("chaves_teste", {"provedor": prov, "idx": i, "ok": true, "msg": "Chave salva no aparelho celular."})
-	emit_signal("chaves_teste_fim")
+			_fila_testes.append({"provedor": str(prov), "idx": i, "chave": str(chaves[prov][i]).strip_edges()})
+	if _fila_testes.is_empty():
+		emit_signal("chaves_teste_fim")
+		return
+	_rodar_proximo_teste_local()
 
-func _ao_resposta_http_test(result: int, response_code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
-	pass
+func _rodar_proximo_teste_local() -> void:
+	if _fila_testes.is_empty():
+		emit_signal("chaves_teste_fim")
+		return
+	_teste_atual = _fila_testes.pop_front()
+	var prov: String = _teste_atual["provedor"]
+	var k: String = _teste_atual["chave"]
+	var err := ERR_CANT_CONNECT
+	if prov == "gemini":
+		err = _http_test.request("https://generativelanguage.googleapis.com/v1beta/models?key=" + k)
+	elif prov == "groq":
+		err = _http_test.request("https://api.groq.com/openai/v1/models", PackedStringArray(["Authorization: Bearer " + k]))
+	elif prov == "openai":
+		err = _http_test.request("https://api.openai.com/v1/models", PackedStringArray(["Authorization: Bearer " + k]))
+	else:
+		err = _http_test.request("https://openrouter.ai/api/v1/auth/key", PackedStringArray(["Authorization: Bearer " + k]))
+	if err != OK:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": _teste_atual["idx"], "ok": false, "msg": "Sem conexão com a internet."})
+		_rodar_proximo_teste_local()
+
+func _ao_resposta_http_test(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	if _teste_atual.is_empty():
+		return
+	var prov: String = _teste_atual.get("provedor", "")
+	var idx: int = int(_teste_atual.get("idx", 0))
+	if result != HTTPRequest.RESULT_SUCCESS:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Falha de rede ao testar."})
+	elif response_code >= 200 and response_code < 300:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": true, "msg": "✓ Chave válida e online!"})
+	elif response_code == 400 or response_code == 401 or response_code == 403:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Chave inválida ou recusada (%d)." % response_code})
+	else:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Resposta HTTP %d." % response_code})
+	_teste_atual = {}
+	_rodar_proximo_teste_local()
 
 # ============================================================
 #  MENSAGENS DO CÉREBRO (WEBSOCKET)
@@ -1161,13 +1244,18 @@ func chave_add(provedor: String, chave: String):
 	if not _modo_celular():
 		return          # no PC a chave fica só no Cérebro (cofre dele), nunca em arquivo do Corpo
 	var chaves = _carregar_chaves_locais_dict()
+	var tinha_ativa: bool = chaves.has(_provedor_atual) and not chaves[_provedor_atual].is_empty()
 	if not chaves.has(provedor):
 		chaves[provedor] = []
 	if not chave in chaves[provedor]:
 		chaves[provedor].append(chave)
 	_gravar_chaves_locais_dict(chaves)
+	if not tinha_ativa:
+		_provedor_atual = provedor
+		_salvar_config_mobile()
 	if not is_connected_to_brain():
 		_emitir_chaves_locais()
+		_emitir_configuracoes_mobile()
 
 func chave_remover(provedor: String, idx: int):
 	if is_connected_to_brain():
@@ -1238,7 +1326,10 @@ func request_delete_conversation(id: String):
 	send_to_brain({"action": "delete_conversation", "id": id})
 
 func request_settings():
-	send_to_brain({"action": "get_settings"})
+	if is_connected_to_brain():
+		send_to_brain({"action": "get_settings"})
+	elif _modo_celular():
+		_emitir_configuracoes_mobile()
 
 func save_settings(changes: Dictionary):
 	if _modo_celular():
@@ -1249,8 +1340,18 @@ func save_settings(changes: Dictionary):
 		_salvar_config_mobile()
 		if not is_connected_to_brain():
 			_emitir_configuracoes_mobile()
+			emit_signal("settings_saved", [])
 	if is_connected_to_brain():
 		send_to_brain({"action": "save_settings", "changes": changes})
+
+func testar_voz() -> void:
+	if is_connected_to_brain():
+		send_to_brain({"action": "test_voice"})
+	elif _modo_celular():
+		var vozes = DisplayServer.tts_get_voices()
+		var frase := "Olá! Minha voz no celular está ativa e pronta para conversar com você!"
+		_entregar_resposta_ia("🔊 Teste de voz executado (%d vozes detectadas neste aparelho)." % vozes.size())
+		_falar_tts_nativo_brasil(frase)
 
 func send_approval_response(request_id: String, approved: bool):
 	send_to_brain({"action": "approval_response", "request_id": request_id, "approved": approved})
@@ -1262,18 +1363,29 @@ func test_api_key(provider: String, key: String, custom_url: String = ""):
 	send_to_brain({"action": "test_api_key", "provider": provider, "key": key, "custom_url": custom_url})
 
 func request_mic_start():
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("mic_on")
 	if is_connected_to_brain():
 		send_to_brain({"action": "mic_start"})
 	elif _modo_celular():
-		if OS.get_name() == "Android" and not OS.request_permission("android.permission.RECORD_AUDIO"):
-			return
+		if OS.get_name() == "Android":
+			OS.request_permission("android.permission.RECORD_AUDIO")
 		emit_signal("mic_state_changed", true)
-		emit_signal("akira_chat_message", "ai", "🎙️ Microfone ativado! Para ditar mensagens longas de forma contínua, você também pode usar o microfone do teclado do seu celular.")
+		var ponte = get_node_or_null("PonteAndroid")
+		if ponte != null and ponte.get("_plugin") != null:
+			ponte.chamar_local("mic.iniciar", {})
+		else:
+			DisplayServer.virtual_keyboard_show("")
 
 func request_mic_stop():
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("mic_off")
 	if is_connected_to_brain():
 		send_to_brain({"action": "mic_stop"})
 	elif _modo_celular():
+		var ponte = get_node_or_null("PonteAndroid")
+		if ponte != null and ponte.get("_plugin") != null:
+			ponte.chamar_local("mic.parar", {})
 		emit_signal("mic_state_changed", false)
 
 func add_ai_endpoint(name: String, api_url: String, api_key: String, model_name: String):

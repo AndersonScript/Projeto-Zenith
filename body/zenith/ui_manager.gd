@@ -340,29 +340,33 @@ func _afastar_do_avatar(card: Control):
 
 
 func _show_overlay(overlay: Control, card: Control):
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("menu_open")
 	_afastar_do_avatar(card)
 	if layout_celular != null:
 		layout_celular.preparar_cartao(card)      # v1.14 (port celular): cartão vira tela cheia / diálogo largo; no PC nada muda
 	overlay.visible = true
 	overlay.modulate.a = 0.0
-	card.scale = Vector2(0.92, 0.92)
-	card.pivot_offset = card.size / 2.0
+	card.scale = Vector2.ONE
+	var base_y_off: float = card.offset_top
+	var base_b_off: float = card.offset_bottom
+	card.offset_top = base_y_off + 24.0
+	card.offset_bottom = base_b_off + 24.0
 	var tween = create_tween().set_parallel(true)
-	tween.tween_property(overlay, "modulate:a", 1.0, 0.22)
-	tween.tween_property(card, "scale", Vector2.ONE, 0.26).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(overlay, "modulate:a", 1.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tween.tween_property(card, "offset_top", base_y_off, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tween.tween_property(card, "offset_bottom", base_b_off, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
 func _hide_overlay(overlay: Control):
-	var tween = create_tween().set_parallel(true)
-	tween.tween_property(overlay, "modulate:a", 0.0, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	var card = overlay.get_child(0) if overlay.get_child_count() > 0 else null
-	if card is Control:
-		card.pivot_offset = card.size / 2.0
-		tween.tween_property(card, "scale", Vector2(0.92, 0.92), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tween.chain().tween_callback(func():
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("menu_close")
+	var tween = create_tween()
+	tween.tween_property(overlay, "modulate:a", 0.0, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tween.tween_callback(func():
 		overlay.visible = false
-		if layout_celular != null and layout_celular.has_method("ao_esconder_overlay"):
-			layout_celular.ao_esconder_overlay(overlay))
+		if layout_celular != null and layout_celular.has_method("_posicionar_janela"):
+			layout_celular._posicionar_janela())
 
 
 func _connect_brain_signals():
@@ -503,9 +507,6 @@ func _build_root():
 	projetos_overlay = _build_projetos_overlay()      # v1.6
 	projetos_overlay.visible = false
 	root.add_child(projetos_overlay)
-	programacao_overlay = _build_programacao_overlay()
-	programacao_overlay.visible = false
-	root.add_child(programacao_overlay)
 
 	# v13 — por último, pra ficar por cima de tudo (inclusive Configurações)
 	avatar_loading_overlay = _build_avatar_loading_overlay()
@@ -519,10 +520,6 @@ func _build_root():
 # monitor "dono" da janela). Empurra a janela inteira pro monitor onde
 # está o seu centro, sem sair "no meio" de dois.
 func _clamp_no_monitor() -> void:
-	if OS.get_name() == "Android" or layout_celular != null or OS.get_cmdline_user_args().has("--layout-celular"):
-		if _raiz_ui != null and is_instance_valid(_raiz_ui):
-			_raiz_ui.offset_bottom = 0.0
-		return
 	var s = size
 	if s.x <= 0 or s.y <= 0:
 		return
@@ -581,25 +578,9 @@ func _make_button(text: String, bg: Color, hover: Color, text_color: Color = Col
 	b.add_theme_color_override("font_color", text_color)
 	b.add_theme_color_override("font_hover_color", text_color)
 	b.custom_minimum_size.y = 34
-	_vincular_animacao_toque(b)
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").vincular_botao(b)
 	return b
-
-func _vincular_animacao_toque(b: Button) -> void:
-	if b == null or not is_instance_valid(b):
-		return
-	if b.has_meta("toque_animado"):
-		return
-	b.set_meta("toque_animado", true)
-	b.button_down.connect(func():
-		b.pivot_offset = b.size / 2.0
-		var tw = b.create_tween()
-		tw.tween_property(b, "scale", Vector2(0.95, 0.95), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	)
-	b.button_up.connect(func():
-		b.pivot_offset = b.size / 2.0
-		var tw = b.create_tween()
-		tw.tween_property(b, "scale", Vector2.ONE, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	)
 
 
 # ================= v1.1 — ÍCONES PRÓPRIOS (no lugar dos emojis) =================
@@ -616,7 +597,8 @@ func _ic(b: Button, texto: String, cor: Color = Color(0, 0, 0, 0), tam: int = 18
 func _iconizar_arvore(no: Node) -> void:
 	if no is Button and not (no is OptionButton) and not (no is CheckBox) and not (no is CheckButton):
 		var b: Button = no
-		_vincular_animacao_toque(b)
+		if get_node_or_null("/root/ZenithUX") != null:
+			get_node("/root/ZenithUX").vincular_botao(b)
 		if b.text != "" and Icones.separar(b.text)[0] != "":
 			_ic(b, b.text)
 	for filho in no.get_children():
@@ -636,7 +618,7 @@ func _build_sidebar() -> PanelContainer:
 	margin.add_theme_constant_override("margin_left", 10)
 	margin.add_theme_constant_override("margin_right", 10)
 	margin.add_theme_constant_override("margin_top", 12)
-	margin.add_theme_constant_override("margin_bottom", 26)
+	margin.add_theme_constant_override("margin_bottom", 12)
 	margin.add_child(sidebar)
 	panel.add_child(margin)
 
@@ -683,13 +665,6 @@ func _build_sidebar() -> PanelContainer:
 		if brain: brain.request_projetos()
 		_show_overlay(projetos_overlay, projetos_card))
 	sidebar.add_child(projetos_btn)
-
-	# v1.22 — Área de Programação (Código e Mentoria)
-	var prog_btn = _make_button("💻  Programação", Color(0, 0, 0, 0), BG_SURFACE_2)
-	prog_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	prog_btn.pressed.connect(func():
-		_show_overlay(programacao_overlay, programacao_card))
-	sidebar.add_child(prog_btn)
 
 	var rotulo_conv = Label.new()                   # v1.7: no lugar da linha separadora
 	rotulo_conv.text = "CONVERSAS"
@@ -1035,12 +1010,19 @@ func _toggle_adjust_drag():
 func _on_connection_changed(connected: bool):
 	if connected and chaves_page and chaves_page.pendente:     # v1.1: a página Chaves pediu antes de o Cérebro conectar
 		chaves_page.pedir()
-	status_dot.color = GREEN if connected else RED
-	status_label.text = "conectado" if connected else "desconectado"
-	status_dot.tooltip_text = "Conectado ao Cérebro" if connected else "Desconectado do Cérebro"
+	var em_celular: bool = OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular")
+	var conectado_pc: bool = brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain()
+	status_dot.color = GREEN if (connected or em_celular) else RED
+	if em_celular and not conectado_pc:
+		status_label.text = "no celular"
+		status_dot.tooltip_text = "Zenith ativa no aparelho celular"
+	else:
+		status_label.text = "conectado" if connected else "desconectado"
+		status_dot.tooltip_text = "Conectado ao Cérebro" if connected else "Desconectado do Cérebro"
 	if connected and brain:
 		brain.request_conversations()
-		brain.request_settings()
+		if conectado_pc:
+			brain.request_settings()
 
 
 # ================= CHAT =================
@@ -1286,8 +1268,8 @@ func _add_bubble(text: String, sender: String, timestamp: String = ""):
 	row.set_meta("ia", not is_user)
 	row.modulate.a = 0.0
 	chat_log.add_child(row)
-	var tw_row = row.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw_row.tween_property(row, "modulate:a", 1.0, 0.22)
+	var tw_b = row.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw_b.tween_property(row, "modulate:a", 1.0, 0.20)
 	await get_tree().process_frame
 	chat_scroll.scroll_vertical = int(chat_scroll.get_v_scroll_bar().max_value)
 	return label   # FEATURE (streaming): quem chama pode guardar essa referência
@@ -1831,10 +1813,6 @@ func _build_input_bar() -> PanelContainer:
 
 
 func _toggle_mic():
-	if OS.get_name() == "Android":
-		if not OS.request_permission("android.permission.RECORD_AUDIO"):
-			_add_bubble("🎙 Toque em 'Permitir' na permissão do celular para liberar o microfone!", "ai")
-			return
 	if not brain:
 		return
 	if _mic_listening:
@@ -1847,10 +1825,20 @@ func _on_mic_state_changed(listening: bool):
 	_mic_listening = listening
 	if not mic_btn or not is_instance_valid(mic_btn):
 		return
+	if mic_btn.has_meta("tw_mic"):
+		var tw_old = mic_btn.get_meta("tw_mic")
+		if tw_old is Tween and tw_old.is_valid():
+			tw_old.kill()
+	mic_btn.scale = Vector2.ONE
 	if listening:
 		mic_btn.add_theme_color_override("font_color", Color("ff4d4d"))
 		_ic(mic_btn, "🎙")
 		mic_btn.tooltip_text = "Ouvindo... clique pra parar"
+		mic_btn.pivot_offset = mic_btn.size * 0.5
+		var tw_m := mic_btn.create_tween().set_loops()
+		tw_m.tween_property(mic_btn, "scale", Vector2(1.16, 1.16), 0.42).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		tw_m.tween_property(mic_btn, "scale", Vector2(0.96, 0.96), 0.42).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		mic_btn.set_meta("tw_mic", tw_m)
 	else:
 		mic_btn.add_theme_color_override("font_color", TEXT_MUTED)
 		_ic(mic_btn, "🎙")
@@ -1889,6 +1877,8 @@ func _send():
 	var anexo: String = str(anexos[0]) if anexos.size() > 0 else ""
 	if text.is_empty() and anexos.is_empty():
 		return
+	if get_node_or_null("/root/ZenithUX") != null:
+		get_node("/root/ZenithUX").tocar("msg_send")
 	input_field.text = ""
 	if _ac_panel != null:
 		_ac_panel.visible = false       # v28
@@ -2106,7 +2096,6 @@ func _build_onboarding_overlay() -> Control:
 	title2.add_theme_font_size_override("font_size", 22)
 	title2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(title2)
 
 	var subtitle = Label.new()
@@ -2629,7 +2618,7 @@ func _iniciar_pre_carregamento_avatares(forcar: bool):
 	if not akira_body or not akira_body.has_method("start_avatar_preload"):
 		return
 	var total: int = akira_body.start_avatar_preload(forcar)
-	if total <= 0:
+	if total <= 0 or ((OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular")) and not forcar):
 		_refresh_project_avatar_list()
 		return
 	_avatar_ui_modo = "preload"
@@ -3092,13 +3081,18 @@ func _montar_editor_de_ias(v: VBoxContainer) -> void:
 	settings_fields["active_ai"] = active_ai
 	v.add_child(active_ai)
 
-	_section(v, "Minhas IAs e serviços")
-	_hint(v, "Para uma IA que não está no catálogo (endereço e modelo próprios) ou para a chave de " +
+	var box_pc_ias := VBoxContainer.new()
+	box_pc_ias.add_theme_constant_override("separation", 6)
+	box_pc_ias.visible = not (OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular"))
+	v.add_child(box_pc_ias)
+
+	_section(box_pc_ias, "Minhas IAs e serviços")
+	_hint(box_pc_ias, "Para uma IA que não está no catálogo (endereço e modelo próprios) ou para a chave de " +
 		"um serviço (busca na web, voz). As chaves dos provedores do catálogo ficam nos cartões " +
 		"acima. ✓ pronta · ⚠ falta chave ou endereço · ★ é a que responde agora.")
 	var pick_row = HBoxContainer.new()
 	pick_row.add_theme_constant_override("separation", 8)
-	v.add_child(pick_row)
+	box_pc_ias.add_child(pick_row)
 	ai_edit_selector = OptionButton.new()
 	ai_edit_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ai_edit_selector.item_selected.connect(_on_ai_edit_selected)
@@ -3110,7 +3104,7 @@ func _montar_editor_de_ias(v: VBoxContainer) -> void:
 
 	var panel = PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _panel_style(BG_SURFACE_2, 10, BORDER, 1))
-	v.add_child(panel)
+	box_pc_ias.add_child(panel)
 	var pad = MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
 		pad.add_theme_constant_override("margin_" + side, 12)
@@ -3511,13 +3505,66 @@ func _settings_tab_voice() -> ScrollContainer:
 	# ElevenLabs, RVC rodou ou não) no chat, sem precisar mandar mensagem.
 	var test_voice_btn = _make_button("🔊  Testar voz agora", BG_SURFACE_2, BG_SURFACE_3, TEXT_PRIMARY)
 	test_voice_btn.pressed.connect(func():
-		if brain and brain.has_method("send_to_brain"):
-			brain.send_to_brain({"action": "test_voice"})
-		else:
-			_add_bubble("⚠ Cérebro não está conectado agora.", "ai"))
+		if brain and brain.has_method("testar_voz"):
+			brain.testar_voz()
+		elif brain and brain.has_method("send_to_brain"):
+			brain.send_to_brain({"action": "test_voice"}))
 	v.add_child(test_voice_btn)
-	_hint(v, "Toca uma frase fixa e escreve no chat um diagnóstico da voz (também dá pra usar /testar_voz). " +
-		"Use depois de trocar de modelo RVC pra saber na hora se a conversão realmente rodou.")
+	_hint(v, "Toca uma frase de teste para conferir o áudio da voz neste aparelho.")
+
+	_section(v, "Sons da Interface & Microfone")
+	var ux_node = get_node_or_null("/root/ZenithUX")
+	var chk_sons := CheckBox.new()
+	chk_sons.text = "Ativar sons de toque, menus e microfone"
+	chk_sons.button_pressed = bool(ux_node.sons_ativos) if ux_node != null else true
+	chk_sons.toggled.connect(func(ligado: bool):
+		var ux = get_node_or_null("/root/ZenithUX")
+		if ux != null:
+			ux.definir_ativos(ligado)
+			if ligado:
+				ux.tocar("click"))
+	v.add_child(chk_sons)
+	_hint(v, "Você também pode escolher um áudio seu (.mp3, .wav ou .ogg) para o toque de botão ou do microfone:")
+	var row_cust := HBoxContainer.new()
+	row_cust.add_theme_constant_override("separation", 8)
+	v.add_child(row_cust)
+	var dlg_som := FileDialog.new()
+	dlg_som.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dlg_som.access = FileDialog.ACCESS_FILESYSTEM
+	dlg_som.filters = PackedStringArray(["*.mp3, *.wav, *.ogg ; Áudios"])
+	var tipo_alvo := ["click"]
+	var lbl_som_status := Label.new()
+	lbl_som_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_som_status.add_theme_font_size_override("font_size", 11)
+	lbl_som_status.add_theme_color_override("font_color", TEXT_MUTED)
+	dlg_som.file_selected.connect(func(cam: String):
+		var ux = get_node_or_null("/root/ZenithUX")
+		if ux != null:
+			var ok_s: bool = ux.definir_som_custom(tipo_alvo[0], cam)
+			lbl_som_status.text = ("✓ Áudio personalizado salvo: " + cam.get_file()) if ok_s else "⚠ Não consegui ler este arquivo de áudio."
+			if ok_s:
+				ux.tocar(tipo_alvo[0]))
+	v.add_child(dlg_som)
+	var btn_sc := _make_button("🎵 Som do Clique", BG_SURFACE_2, BG_SURFACE_3)
+	btn_sc.pressed.connect(func():
+		tipo_alvo[0] = "click"
+		dlg_som.popup_centered_ratio(0.8))
+	row_cust.add_child(btn_sc)
+	var btn_sm := _make_button("🎙️ Som do Microfone", BG_SURFACE_2, BG_SURFACE_3)
+	btn_sm.pressed.connect(func():
+		tipo_alvo[0] = "mic_on"
+		dlg_som.popup_centered_ratio(0.8))
+	row_cust.add_child(btn_sm)
+	var btn_sr := _make_button("↺ Padrão", BG_SURFACE_3, BORDER)
+	btn_sr.pressed.connect(func():
+		var ux = get_node_or_null("/root/ZenithUX")
+		if ux != null:
+			ux.definir_som_custom("click", "")
+			ux.definir_som_custom("mic_on", "")
+			lbl_som_status.text = "Sons restaurados para o padrão do Zenith."
+			ux.tocar("mic_on"))
+	row_cust.add_child(btn_sr)
+	v.add_child(lbl_som_status)
 
 	_section(v, "Microfone")
 	_hint(v, "\"Sempre ouvindo\" (mãos-livres): aperte o 🎙 uma vez e fale — ela detecta " +
@@ -5083,9 +5130,6 @@ func _tick_progresso(delta: float) -> void:
 #  no Explorador e ver a imagem no chat. Rodar um programa continua sendo pedido no chat (com aprovação).
 # ======================================================================
 var projetos_overlay: Control
-var programacao_page: RefCounted
-var programacao_overlay: Control
-var programacao_card: PanelContainer
 var projetos_card: Control
 var projetos_abas_box: VBoxContainer          # v1.6.1: duas fileiras de abas (o que ela criou / o que ela usa como base)
 var projetos_fonte_dialog: FileDialog           # v1.6.1: seletor de documento para a biblioteca
@@ -5459,58 +5503,6 @@ func _on_clique_atualizar():
 			brain.send_chat("/atualizar instalar")
 
 
-# ================= v1.22 — ÁREA DE PROGRAMAÇÃO & MENTORIA =================
-func _build_programacao_overlay() -> Control:
-	var overlay = Control.new()
-	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var dim = ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.65)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	dim.gui_input.connect(func(ev):
-		if ev is InputEventMouseButton and ev.pressed:
-			_hide_overlay(programacao_overlay))
-	overlay.add_child(dim)
-
-	var card = PanelContainer.new()
-	card.add_theme_stylebox_override("panel", _panel_style(BG_SURFACE, 16, CYAN, 1))
-	card.anchor_left = 0.08
-	card.anchor_right = 0.92
-	card.anchor_top = 0.05
-	card.anchor_bottom = 0.95
-	overlay.add_child(card)
-	programacao_card = card
-
-	var vbox = VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
-	var margin = MarginContainer.new()
-	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 18)
-	margin.add_child(vbox)
-	card.add_child(margin)
-
-	var header = HBoxContainer.new()
-	vbox.add_child(header)
-	var title = Label.new()
-	title.text = "💻  Área de Programação & Mentoria"
-	title.add_theme_color_override("font_color", CYAN)
-	title.add_theme_font_size_override("font_size", 18)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(title)
-	var close_btn = _make_button("Fechar", BG_SURFACE_2, BG_SURFACE_3)
-	close_btn.pressed.connect(func(): _hide_overlay(programacao_overlay))
-	header.add_child(close_btn)
-
-	var script = _script_opcional("res://zenith_programacao_page.gd")
-	if script:
-		programacao_page = script.new()
-		programacao_page.montar(self, brain, vbox)
-
-	return overlay
-
-
 # ================= ABERTURA ANIMADA ÚNICA (SEM TELA DUPLICADA E SEM QUADRADO PRETO) =================
 func _build_animated_splash() -> void:
 	if _raiz_ui == null or not is_instance_valid(_raiz_ui):
@@ -5520,7 +5512,6 @@ func _build_animated_splash() -> void:
 	splash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	splash.mouse_filter = Control.MOUSE_FILTER_STOP
 	
-	# Fundo Obsidian escuro contínuo (#0d0e11) preenchendo 100% de qualquer tela
 	var bg := ColorRect.new()
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.color = Color(0.051, 0.055, 0.067, 1.0)
@@ -5535,7 +5526,6 @@ func _build_animated_splash() -> void:
 	vb.add_theme_constant_override("separation", 20)
 	center.add_child(vb)
 	
-	# Palco do ícone: aura + dois anéis orbitais girando + ícone recortado em squircle (zero quadrado preto!)
 	var palco_logo := Control.new()
 	palco_logo.custom_minimum_size = Vector2(236, 236)
 	palco_logo.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -5554,39 +5544,39 @@ func _build_animated_splash() -> void:
 	palco_logo.add_child(aura)
 	
 	var anel_ext := Panel.new()
-	anel_ext.size = Vector2(224, 224)
-	anel_ext.position = Vector2(6, 6)
-	anel_ext.pivot_offset = Vector2(112, 112)
+	anel_ext.size = Vector2(216, 216)
+	anel_ext.position = Vector2(10, 10)
+	anel_ext.pivot_offset = Vector2(108, 108)
 	var sb_ext := StyleBoxFlat.new()
 	sb_ext.bg_color = Color(0, 0, 0, 0)
-	sb_ext.border_color = Color(0.45, 0.86, 0.78, 0.32)
+	sb_ext.border_color = Color(0.36, 0.84, 0.76, 0.42)
 	sb_ext.border_width_top = 2
-	sb_ext.border_width_right = 1
-	sb_ext.set_corner_radius_all(112)
+	sb_ext.border_width_bottom = 1
+	sb_ext.set_corner_radius_all(108)
 	anel_ext.add_theme_stylebox_override("panel", sb_ext)
 	palco_logo.add_child(anel_ext)
 	
 	var anel_int := Panel.new()
-	anel_int.size = Vector2(198, 198)
-	anel_int.position = Vector2(19, 19)
-	anel_int.pivot_offset = Vector2(99, 99)
+	anel_int.size = Vector2(190, 190)
+	anel_int.position = Vector2(23, 23)
+	anel_int.pivot_offset = Vector2(95, 95)
 	var sb_int := StyleBoxFlat.new()
 	sb_int.bg_color = Color(0, 0, 0, 0)
-	sb_int.border_color = Color(0.32, 0.65, 0.92, 0.25)
-	sb_int.border_width_bottom = 2
-	sb_int.border_width_left = 1
-	sb_int.set_corner_radius_all(99)
+	sb_int.border_color = Color(0.94, 0.72, 0.44, 0.36)
+	sb_int.border_width_left = 2
+	sb_int.border_width_right = 1
+	sb_int.set_corner_radius_all(95)
 	anel_int.add_theme_stylebox_override("panel", sb_int)
 	palco_logo.add_child(anel_int)
 	
-	# Máscara arredondada perfeita (CLIP_CHILDREN_AND_DRAW) para eliminar qualquer canto quadrado do icon.png
+	# Máscara arredondada (CLIP_CHILDREN_AND_DRAW) eliminando 100% da borda quadrada preta do icon.png
 	var icon_mask := Panel.new()
 	icon_mask.size = Vector2(156, 156)
 	icon_mask.position = Vector2(40, 40)
 	icon_mask.pivot_offset = Vector2(78, 78)
 	icon_mask.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
 	var sb_mask := StyleBoxFlat.new()
-	sb_mask.bg_color = Color(0.06, 0.065, 0.08, 1.0)
+	sb_mask.bg_color = Color(0.06, 0.08, 0.10, 1.0)
 	sb_mask.border_color = Color(0.36, 0.68, 0.64, 0.35)
 	sb_mask.set_border_width_all(1)
 	sb_mask.set_corner_radius_all(36)
@@ -5603,7 +5593,6 @@ func _build_animated_splash() -> void:
 		logo_rect.texture = icon_tex
 	icon_mask.add_child(logo_rect)
 	
-	# Título limpo
 	var lbl_welcome := Label.new()
 	lbl_welcome.text = "Seja bem-vindo"
 	lbl_welcome.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -5611,7 +5600,6 @@ func _build_animated_splash() -> void:
 	lbl_welcome.add_theme_color_override("font_color", Color(0.94, 0.90, 0.85, 1.0))
 	vb.add_child(lbl_welcome)
 	
-	# Rodapé responsivo com barra de progresso suave + status
 	var rodape_box := VBoxContainer.new()
 	rodape_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	rodape_box.add_theme_constant_override("separation", 10)
@@ -5652,7 +5640,6 @@ func _build_animated_splash() -> void:
 	
 	_raiz_ui.add_child(splash)
 	
-	# 1) Entrada suave elástica
 	icon_mask.scale = Vector2(0.72, 0.72)
 	icon_mask.modulate.a = 0.0
 	lbl_welcome.modulate.a = 0.0
@@ -5664,7 +5651,6 @@ func _build_animated_splash() -> void:
 	tw_in.tween_property(rodape_box, "modulate:a", 1.0, 0.40).set_delay(0.18)
 	tw_in.tween_property(barra_fill, "size:x", 156.0, 1.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	
-	# 2) Levitação suave do ícone + anéis girando em sentidos opostos + respiração da aura
 	var tw_float := icon_mask.create_tween().set_loops()
 	tw_float.tween_property(icon_mask, "position:y", 35.0, 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw_float.tween_property(icon_mask, "position:y", 45.0, 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -5677,7 +5663,6 @@ func _build_animated_splash() -> void:
 	tw_aura.tween_property(aura, "scale", Vector2(1.16, 1.16), 0.85).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw_aura.tween_property(aura, "scale", Vector2(0.92, 0.92), 0.85).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	
-	# 3) Pontinhos "iniciando..."
 	var tw_dots := lbl_status.create_tween().set_loops()
 	tw_dots.tween_callback(func(): lbl_status.text = "iniciando.")
 	tw_dots.tween_interval(0.26)
@@ -5686,11 +5671,12 @@ func _build_animated_splash() -> void:
 	tw_dots.tween_callback(func(): lbl_status.text = "iniciando...")
 	tw_dots.tween_interval(0.30)
 	
-	# 4) Saída fluida após 1.65s
 	get_tree().create_timer(1.65).timeout.connect(func():
 		if is_instance_valid(splash):
-			splash.pivot_offset = splash.size / 2.0
+			if get_node_or_null("/root/ZenithUX") != null:
+				get_node("/root/ZenithUX").tocar("menu_open")
+			splash.pivot_offset = splash.size * 0.5
 			var tw_out := splash.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tw_out.tween_property(splash, "modulate:a", 0.0, 0.38)
-			tw_out.tween_property(splash, "scale", Vector2(1.04, 1.04), 0.38)
+			tw_out.tween_property(splash, "modulate:a", 0.0, 0.36)
+			tw_out.tween_property(splash, "scale", Vector2(1.03, 1.03), 0.36)
 			tw_out.chain().tween_callback(splash.queue_free))

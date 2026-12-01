@@ -31,18 +31,15 @@ var fracao_avatar: float = 0.35    # proporção da tela dedicada ao avatar (0.2
 var faixa_avatar := 0              # altura (px) da faixa do avatar, no alto
 var gaveta: Control = null
 var _escurecer: ColorRect = null
-var modo_layout: String = "meio"      # "meio" (palco topo estilo YouTube) | "flutuante" (janelinha PiP) | "corpo_todo" (palco amplo corpo cheio) | "chat" (100% chat)
-var modo_avatar: String = "busto"    # "busto" | "meio_corpo" | "corpo"
+var modo_layout: String = "flutuante" # "flutuante" (janela móvel) | "corpo_todo" (corpo cheio 3D) | "chat" (100% chat) | "topo" (faixa)
+var modo_avatar: String = "busto"    # mantido para compatibilidade
 var maximizado: bool = false         # true se o avatar está maximizado
 var _btn_modo_ref: Button = null
 var _btn_max_ref: Button = null
 var _cam_pos_base: Vector3 = Vector3.ZERO
 var _menu_btn: Button = null
 
-# Palco Modo Meio (estilo YouTube) + Janelinha Flutuante Móvel (PiP) e Giro 3D
-var _palco_meio: PanelContainer = null
-var _textura_palco: TextureRect = null
-var _btn_zoom_palco: Button = null
+# Janela Flutuante Móvel (PiP) e Giro 3D
 var _card_movel: PanelContainer = null
 var _textura_avatar: TextureRect = null
 var _bolha_avatar: Button = null
@@ -51,7 +48,7 @@ var _pos_toque_card: Vector2 = Vector2.ZERO
 var _arraste_giro: bool = false
 var _pos_toque_giro: Vector2 = Vector2.ZERO
 var _pos_card_flutuante: Vector2 = Vector2(-1, -1)
-var _tam_janelinha_idx: int = 1      # 0 = Compacta, 1 = Média, 2 = Grande
+var _tam_janelinha_idx: int = 1
 
 func ativo() -> bool:
 	if OS.get_name() == "Android":
@@ -73,12 +70,12 @@ func _tamanho_da_tela() -> Vector2i:
 		var wsz = DisplayServer.window_get_size(0)
 		var wf = maxf(1.0, float(wsz.x))
 		var hf = maxf(1.0, float(wsz.y))
+		# Se o Android escalou com base no viewport de 420:
 		var log_w = 420
 		var log_h = int(round(420.0 * (hf / wf)))
 		return Vector2i(log_w, log_h)
 	return Vector2i(420, 840)
 
-# Quanto da borda do topo o sistema ocupa (câmera frontal / notch / barra de status).
 func _margem_topo() -> int:
 	if OS.get_name() != "Android":
 		return 0
@@ -103,14 +100,13 @@ func _margem_baixo() -> int:
 	var escala = float(tela.y) / float(wsz.y)
 	return clampi(maxi(pad_min, int(round(float(sobra_px) * escala))), pad_min, 48)
 
-func _algum_overlay_aberto() -> bool:
-	if ui == null or not is_instance_valid(ui):
-		return false
-	var cartoes_checar = [ui.get("settings_overlay"), ui.get("approval_overlay"), ui.get("onboarding_overlay"), ui.get("memories_overlay"), ui.get("projetos_overlay"), ui.get("programacao_overlay")]
-	for c in cartoes_checar:
-		if c != null and is_instance_valid(c) and c.visible:
-			return true
-	return false
+func _tocar_ux(som: String) -> void:
+	if ui != null and is_instance_valid(ui) and ui.get_node_or_null("/root/ZenithUX") != null:
+		ui.get_node("/root/ZenithUX").tocar(som)
+
+func _vincular_ux(b: Button) -> void:
+	if b != null and is_instance_valid(b) and ui != null and is_instance_valid(ui) and ui.get_node_or_null("/root/ZenithUX") != null:
+		ui.get_node("/root/ZenithUX").vincular_botao(b)
 
 # Chamado pela ui_manager NA HORA (antes do aplicar() adiado): textos e botões criados depois (listas, avisos) também são
 # ajustados. Se ligasse só no aplicar(), um cartão aberto antes dele (ex.: nos testes) escaparia.
@@ -126,7 +122,6 @@ func aplicar(janela) -> void:
 	faixa_avatar = maxi(AVATAR_MIN, int(tela.y * fracao_avatar))
 	_esconder_o_que_e_de_pc()
 	_montar_gaveta()
-	_montar_palco_meio()
 	_montar_card_flutuante()
 	_posicionar_janela()
 	_configurar_toque_3d.call_deferred()
@@ -162,176 +157,127 @@ func _ao_tamanho_mudou() -> void:
 	_posicionar_janela()
 	_enquadrar_avatar()
 
-func definir_modo_layout(novo_modo: String) -> void:
-	modo_layout = novo_modo
-	if modo_layout == "corpo_todo":
-		modo_avatar = "corpo"
-	elif modo_layout == "flutuante":
-		modo_avatar = "busto"
+func alternar_modo_layout() -> void:
+	match modo_layout:
+		"flutuante":
+			modo_layout = "corpo_todo"
+		"corpo_todo":
+			modo_layout = "chat"
+		"chat":
+			modo_layout = "topo"
+		"topo":
+			modo_layout = "flutuante"
+		_:
+			modo_layout = "flutuante"
 	_atualizar_botoes_modo()
 	_posicionar_janela()
 	_enquadrar_avatar()
 
-func alternar_modo_layout() -> void:
-	match modo_layout:
-		"meio", "topo":
-			definir_modo_layout("flutuante")
-		"flutuante":
-			definir_modo_layout("corpo_todo")
-		"corpo_todo":
-			definir_modo_layout("chat")
-		"chat":
-			definir_modo_layout("meio")
-		_:
-			definir_modo_layout("meio")
-
 func alternar_modo_avatar() -> void:
-	match modo_avatar:
-		"busto":
-			modo_avatar = "meio_corpo"
-		"meio_corpo":
-			modo_avatar = "corpo"
-		_:
-			modo_avatar = "busto"
-	if _btn_zoom_palco != null and is_instance_valid(_btn_zoom_palco):
-		match modo_avatar:
-			"busto": _btn_zoom_palco.text = "🔍 Busto"
-			"meio_corpo": _btn_zoom_palco.text = "🔍 Meio"
-			"corpo": _btn_zoom_palco.text = "🔍 Corpo"
-	_enquadrar_avatar()
+	alternar_modo_layout()
 
 func maximizar_avatar() -> void:
 	if modo_layout == "corpo_todo":
-		definir_modo_layout("meio")
+		modo_layout = "flutuante"
 	else:
-		definir_modo_layout("corpo_todo")
+		modo_layout = "corpo_todo"
+	_atualizar_botoes_modo()
+	_posicionar_janela()
+	_enquadrar_avatar()
 
 func _atualizar_botoes_modo() -> void:
 	if _btn_modo_ref != null and is_instance_valid(_btn_modo_ref):
 		match modo_layout:
-			"meio", "topo":
-				_btn_modo_ref.text = "📺 Meio"
-				_btn_modo_ref.tooltip_text = "Modo Meio (estilo YouTube): Palco 3D em cima e Chat embaixo. Toque para ir para Janelinha."
 			"flutuante":
-				_btn_modo_ref.text = "📱 Janelinha"
-				_btn_modo_ref.tooltip_text = "Modo Janelinha (PiP estilo YouTube): Miniplayer flutuante móvel. Toque para alternar."
+				_btn_modo_ref.text = "📱 Flutuante"
+				_btn_modo_ref.tooltip_text = "Modo: Janela Flutuante Móvel (mova com o dedo). Toque para alternar."
 			"corpo_todo":
-				_btn_modo_ref.text = "🧍 Corpo"
-				_btn_modo_ref.tooltip_text = "Modo Corpo Cheio: Palco expandido dos pés à cabeça. Toque para alternar."
+				_btn_modo_ref.text = "🧍 Corpo Cheio"
+				_btn_modo_ref.tooltip_text = "Modo: Corpo Cheio 3D (dos pés à cabeça). Toque para alternar."
 			"chat":
 				_btn_modo_ref.text = "💬 Só Chat"
-				_btn_modo_ref.tooltip_text = "Modo 100% Chat (avatar recolhido na bolha lateral). Toque para alternar."
+				_btn_modo_ref.tooltip_text = "Modo: 100% Chat (estilo Claude / ChatGPT). Toque para alternar."
+			"topo":
+				_btn_modo_ref.text = "🔲 No Topo"
+				_btn_modo_ref.tooltip_text = "Modo: Fixado no Topo. Toque para alternar."
 
 func _posicionar_janela() -> void:
 	if ui == null or not is_instance_valid(ui):
 		return
 	if ui.has_method("_clamp_no_monitor") and ui.size_changed.is_connected(ui._clamp_no_monitor):
 		ui.size_changed.disconnect(ui._clamp_no_monitor)
-	tela = _tamanho_da_tela()
 	ui.borderless = true
 	ui.unresizable = true
 	ui.min_size = Vector2i(180, 180)
 	var teclado: int = maxi(0, _teclado_px)
-	
-	# A janela da interface cobre SEMPRE 100% exatos da tela (0,0 até tela.x, tela.y) em todos os modos!
-	# Assim NUNCA sobra fresta embaixo ou em cima, NUNCA corta a caixa de digitar e NUNCA vaza a VRM de fundo!
-	ui.position = Vector2i(0, 0)
-	ui.size = Vector2i(tela.x, tela.y)
-	var raiz: Control = ui.get("_raiz_ui")
-	if raiz != null and is_instance_valid(raiz):
-		raiz.offset_left = 0.0
-		raiz.offset_top = 0.0
-		raiz.offset_right = 0.0
-		raiz.offset_bottom = 0.0
-	_ajustar_margem_inferior_mobile(teclado)
-	_ajustar_margem_superior_mobile()
-	
-	# A câmera 3D raiz fica sempre com cull_mask = 0 no celular (toda renderização 3D vai pelo AvatarSubViewport limpo)
-	var root_cam = ui.get_tree().root.get_camera_3d() if (ui.get_tree() and ui.get_tree().root) else null
-	if root_cam != null and is_instance_valid(root_cam):
-		root_cam.cull_mask = 0
 	var corpo = ui.get_parent()
-	var tem_overlay := _algum_overlay_aberto()
+	
+	# Aplica margem segura inferior no painel de entrada do chat para não deixar fresta 3D no rodapé
+	var inp = ui.get("input_field")
+	if inp is Control and inp.get_parent() != null and inp.get_parent().get_parent() is MarginContainer:
+		var mc_inp: MarginContainer = inp.get_parent().get_parent()
+		mc_inp.add_theme_constant_override("margin_bottom", 8 + (_margem_baixo() if teclado == 0 else 4))
 	
 	match modo_layout:
-		"meio", "topo":
-			var alt_palco: int = int(clampf(float(tela.y) * 0.34, 195.0, 310.0)) if teclado == 0 else 120
-			if _palco_meio != null and is_instance_valid(_palco_meio):
-				_palco_meio.visible = true
-				_palco_meio.custom_minimum_size.y = alt_palco
-			if _card_movel != null and is_instance_valid(_card_movel):
-				_card_movel.visible = false
-			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
-				_bolha_avatar.visible = false
-			if corpo != null and corpo.has_method("ajustar_subviewport_avatar"):
-				corpo.ajustar_subviewport_avatar(Vector2i(360, 340), true)
-		"corpo_todo":
-			var alt_corpo: int = int(clampf(float(tela.y) * 0.50, 270.0, 450.0)) if teclado == 0 else 150
-			if _palco_meio != null and is_instance_valid(_palco_meio):
-				_palco_meio.visible = true
-				_palco_meio.custom_minimum_size.y = alt_corpo
-			if _card_movel != null and is_instance_valid(_card_movel):
-				_card_movel.visible = false
-			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
-				_bolha_avatar.visible = false
-			if corpo != null and corpo.has_method("ajustar_subviewport_avatar"):
-				corpo.ajustar_subviewport_avatar(Vector2i(340, 480), true)
 		"flutuante":
-			if _palco_meio != null and is_instance_valid(_palco_meio):
-				_palco_meio.visible = false
+			ui.position = Vector2i(0, 0)
+			ui.size = Vector2i(tela.x, maxi(200, tela.y - teclado))
+			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+				corpo.definir_render_fundo_celular(false, true)
 			if _card_movel != null and is_instance_valid(_card_movel):
-				_card_movel.visible = not tem_overlay
-				_aplicar_tamanho_janelinha(false)
+				_card_movel.visible = true
 			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
 				_bolha_avatar.visible = false
-			if corpo != null and corpo.has_method("ajustar_subviewport_avatar"):
-				corpo.ajustar_subviewport_avatar(Vector2i(260, 360), not tem_overlay)
-		"chat":
-			if _palco_meio != null and is_instance_valid(_palco_meio):
-				_palco_meio.visible = false
+		"corpo_todo":
+			var alt_chat = mini(250, int(tela.y * 0.38))
+			var base = tela.y - teclado
+			ui.position = Vector2i(0, maxi(0, base - alt_chat))
+			ui.size = Vector2i(tela.x, alt_chat)
+			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+				corpo.definir_render_fundo_celular(true, false)
 			if _card_movel != null and is_instance_valid(_card_movel):
 				_card_movel.visible = false
 			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
-				_bolha_avatar.visible = not tem_overlay
-			if corpo != null and corpo.has_method("ajustar_subviewport_avatar"):
-				corpo.ajustar_subviewport_avatar(Vector2i(240, 340), false)
-
-func _ajustar_margem_superior_mobile() -> void:
-	if ui == null or not is_instance_valid(ui):
-		return
-	var titulo = ui.get("title_label")
-	if titulo == null:
-		return
-	var m_top = titulo.get_parent().get_parent()
-	if m_top is MarginContainer:
-		m_top.add_theme_constant_override("margin_top", maxi(10, _margem_topo() + 6))
-
-func _ajustar_margem_inferior_mobile(teclado: int) -> void:
-	if ui == null or not is_instance_valid(ui):
-		return
-	var m = ui.get("_margem_entrada")
-	if m is MarginContainer:
-		var pad: int = (_margem_baixo() if teclado == 0 else (teclado + 10))
-		m.add_theme_constant_override("margin_bottom", maxi(14, pad))
+				_bolha_avatar.visible = false
+		"chat":
+			ui.position = Vector2i(0, 0)
+			ui.size = Vector2i(tela.x, maxi(200, tela.y - teclado))
+			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+				corpo.definir_render_fundo_celular(false, false)
+			if _card_movel != null and is_instance_valid(_card_movel):
+				_card_movel.visible = false
+			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
+				_bolha_avatar.visible = true
+		"topo":
+			var alt_topo = int(tela.y * 0.34) if teclado == 0 else mini(int(tela.y * 0.34), FAIXA_COM_TECLADO)
+			var base_t = tela.y - teclado
+			ui.size = Vector2i(tela.x, maxi(180, base_t - alt_topo))
+			ui.position = Vector2i(0, maxi(0, base_t - ui.size.y))
+			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+				corpo.definir_render_fundo_celular(true, false)
+			if _card_movel != null and is_instance_valid(_card_movel):
+				_card_movel.visible = false
+			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
+				_bolha_avatar.visible = false
 
 func _estilizar_botao_topo(btn: Button) -> void:
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.14, 0.16, 0.22, 0.88)
-	sb.border_color = Color(0.28, 0.34, 0.44, 0.75)
+	sb.bg_color = Color(0.14, 0.16, 0.22, 0.85)
+	sb.border_color = Color(0.28, 0.32, 0.42, 0.70)
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 7
-	sb.content_margin_right = 7
+	sb.content_margin_left = 6
+	sb.content_margin_right = 6
 	sb.content_margin_top = 4
 	sb.content_margin_bottom = 4
 	var sb_hover := sb.duplicate()
-	sb_hover.bg_color = Color(0.22, 0.26, 0.35, 0.96)
-	sb_hover.border_color = Color(0.45, 0.52, 0.68, 0.95)
+	sb_hover.bg_color = Color(0.20, 0.24, 0.32, 0.95)
+	sb_hover.border_color = Color(0.40, 0.45, 0.60, 0.90)
 	btn.add_theme_stylebox_override("normal", sb)
 	btn.add_theme_stylebox_override("hover", sb_hover)
 	btn.add_theme_stylebox_override("pressed", sb_hover)
 	btn.add_theme_stylebox_override("focus", sb)
-	btn.add_theme_color_override("font_color", Color(0.93, 0.94, 0.97))
+	btn.add_theme_color_override("font_color", Color(0.92, 0.93, 0.96))
 
 func _esconder_o_que_e_de_pc() -> void:
 	if ui.get("move_btn") != null:
@@ -345,12 +291,12 @@ func _esconder_o_que_e_de_pc() -> void:
 		titulo.custom_minimum_size.x = 0
 		titulo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		titulo.clip_text = true
-		titulo.add_theme_font_size_override("font_size", 15)
+		titulo.add_theme_font_size_override("font_size", 16)
 		
-		# Botão seletor de modo do avatar (Meio estilo YouTube / Janelinha PiP / Corpo Cheio / Só Chat)
+		# Botão seletor de modo do avatar (Flutuante Móvel / Corpo Cheio / Só Chat / No Topo)
 		var btn_modo := Button.new()
-		btn_modo.text = "📺 Meio"
-		btn_modo.tooltip_text = "Alternar visualização: Modo Meio (YouTube) -> Janelinha (PiP) -> Corpo Cheio -> Só Chat"
+		btn_modo.text = "📱 Flutuante"
+		btn_modo.tooltip_text = "Alternar modo: Flutuante Móvel -> Corpo Cheio -> Só Chat -> No Topo"
 		btn_modo.focus_mode = Control.FOCUS_NONE
 		btn_modo.custom_minimum_size = Vector2(96, 34)
 		btn_modo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -359,7 +305,6 @@ func _esconder_o_que_e_de_pc() -> void:
 		btn_modo.pressed.connect(alternar_modo_layout)
 		_btn_modo_ref = btn_modo
 		titulo.get_parent().add_child(btn_modo)
-		_atualizar_botoes_modo()
 		
 		for c in titulo.get_parent().get_children():
 			if c.get_class() == "Control" and c != titulo and c != _menu_btn and c != btn_modo and c != ui.get("status_dot"):
@@ -488,14 +433,30 @@ func _fechar_depois() -> void:
 func abrir_gaveta() -> void:
 	if gaveta == null:
 		return
+	_tocar_ux("menu_open")
 	_escurecer.visible = true
+	_escurecer.modulate.a = 0.0
 	gaveta.visible = true
+	var larg_g := maxf(240.0, gaveta.size.x if gaveta.size.x > 0 else float(mini(GAVETA_MAX, int(tela.x * 0.82))))
+	gaveta.position.x = -larg_g
+	var tw := gaveta.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(gaveta, "position:x", 0.0, 0.22)
+	tw.tween_property(_escurecer, "modulate:a", 1.0, 0.20)
 
 func fechar_gaveta() -> void:
-	if gaveta == null:
+	if gaveta == null or not gaveta.visible:
 		return
-	gaveta.visible = false
-	_escurecer.visible = false
+	_tocar_ux("menu_close")
+	var larg_g := maxf(240.0, gaveta.size.x)
+	var tw := gaveta.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(gaveta, "position:x", -larg_g, 0.16)
+	tw.tween_property(_escurecer, "modulate:a", 0.0, 0.16)
+	tw.chain().tween_callback(func():
+		if is_instance_valid(gaveta):
+			gaveta.visible = false
+			gaveta.position.x = 0.0
+		if is_instance_valid(_escurecer):
+			_escurecer.visible = false)
 
 # ═══════════════════════ FASE 2: cartões viram telas ═══════════════════════
 # Chamado pela ui_manager ANTES de mostrar qualquer cartão (_show_overlay). Cartões que o PC desenha como janelinha em
@@ -504,11 +465,9 @@ func fechar_gaveta() -> void:
 func preparar_cartao(card: Control) -> void:
 	if ui == null or card == null or not is_instance_valid(card):
 		return
-	if _card_movel != null and is_instance_valid(_card_movel):
-		_card_movel.visible = false
 	if card == ui.get("settings_card"):
 		_montar_navegacao_configuracoes()
-	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card") or card == ui.get("programacao_card")
+	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card")
 	var dialogo: bool = card == ui.get("approval_card") or card == ui.get("onboarding_card")
 	if not cheia and not dialogo:
 		return                                   # ex.: o cartão de "carregando avatar" tem tamanho próprio: não mexe
@@ -541,11 +500,12 @@ func _alvos_de_toque(no: Node) -> void:
 # ---------- Configurações: lista de seções -> seção em tela cheia ----------
 const LEGENDAS := {
 	"Identidade": "Nome, personalidade e chat",
-	"Voz": "Falar e escutar",
-	"Corpo / VRM": "Avatar, ajuste e vida",
+	"Voz": "Falar, escutar e sons de toque",
+	"Corpo / VRM": "Avatar Zenith 1.0, ajuste e vida",
 	"Aparência": "Fundo do chat",
 	"Estúdio": "Temas, cores e efeitos",
 	"Chaves & IAs": "IAs que respondem e suas chaves",
+	"Ponte E-mail": "Conectar celular ↔ PC (Wi-Fi ou e-mail)",
 	"Permissões": "O que ela pode fazer",
 	"Sobre": "Versão, diagnóstico e créditos",
 }
@@ -646,12 +606,16 @@ func _linha_de_secao(indice: int, titulo: String) -> Button:
 
 func _abrir_secao(i: int) -> void:
 	_navegando = true
+	_tocar_ux("click")
 	_abas.current_tab = i
 	_abas.visible = true
 	_lista_cfg.visible = false
 	_titulo_cfg.text = _abas.get_tab_title(i)
 	_voltar_cfg.visible = true
 	_salvar_cfg.visible = true
+	_abas.modulate.a = 0.0
+	var tw := _abas.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_abas, "modulate:a", 1.0, 0.18)
 	_navegando = false
 
 func _voltar_para_lista() -> void:
@@ -660,6 +624,9 @@ func _voltar_para_lista() -> void:
 	_titulo_cfg.text = "Configurações"
 	_voltar_cfg.visible = false
 	_salvar_cfg.visible = false                                 # "Salvar e Aplicar" só faz sentido dentro de uma seção
+	_lista_cfg.modulate.a = 0.0
+	var tw := _lista_cfg.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_lista_cfg, "modulate:a", 1.0, 0.16)
 
 # Seta (‹ ou ›) desenhada em código: não depende de fonte nem de arquivo de imagem.
 func _icone_seta(para_esquerda: bool, cor: Color) -> Texture2D:
@@ -682,7 +649,7 @@ func _icone_seta(para_esquerda: bool, cor: Color) -> Texture2D:
 # - Grade (GridContainer) com mais de 2 colunas: passa a 2 (ex.: os 10 temas do Estúdio, 5 por linha, viram 2 por linha).
 # - Linha (HBoxContainer) cujos componentes não cabem juntos: eles passam a quebrar para a linha de baixo. A linha
 #   ORIGINAL continua no lugar (só ganha um filho, o "fluxo"), então qualquer código que a esconda/mostre segue valendo.
-const CARTOES := ["settings_card", "memories_card", "projetos_card", "programacao_card", "approval_card", "onboarding_card"]
+const CARTOES := ["settings_card", "memories_card", "projetos_card", "approval_card", "onboarding_card"]
 const MARGEM_DO_CARTAO := 56      # margens internas do cartão + barra de rolagem (px)
 
 func _largura_util() -> float:
@@ -791,18 +758,31 @@ func _enquadrar_avatar() -> void:
 	if _cam_pos_base == Vector3.ZERO:
 		_cam_pos_base = cam.global_position
 	
-	if modo_layout == "corpo_todo" or (modo_layout in ["meio", "topo"] and modo_avatar == "corpo"):
-		# Corpo Cheio: recua e abaixa para enquadrar dos pés à cabeça no centro do palco!
-		cam.global_position = Vector3(_cam_pos_base.x, 0.60, _cam_pos_base.z + 1.58)
+	if modo_layout == "corpo_todo":
+		# Modo Corpo Cheio: recua e abaixa para enquadrar dos pés à cabeça com amplitude!
+		cam.global_position = Vector3(_cam_pos_base.x, 0.58, _cam_pos_base.z + 1.65)
 		return
 	
-	if modo_layout in ["meio", "topo"] and modo_avatar == "meio_corpo":
-		# Meio Corpo (da cintura à cabeça):
-		cam.global_position = Vector3(_cam_pos_base.x, 0.90, _cam_pos_base.z + 0.72)
+	if modo_layout == "flutuante":
+		# Janela Móvel: foca perfeitamente no rosto e busto com detalhes nítidos
+		cam.global_position = Vector3(_cam_pos_base.x, 1.05, _cam_pos_base.z + 0.35)
 		return
 	
-	# Busto (padrão do Modo Meio e da Janelinha PiP): rosto, óculos, gravata e sobretudo esmeralda nítidos
-	cam.global_position = Vector3(_cam_pos_base.x, 1.06, _cam_pos_base.z + 0.34)
+	# Modo Busto / Faixa no Topo
+	cam.global_position = _cam_pos_base
+	var avatar = corpo.get_node_or_null("Akira")
+	var ponto: Vector3 = cam.global_position - cam.global_transform.basis.z * 0.9
+	if avatar is Node3D:
+		ponto = avatar.global_position
+		ponto.y = cam.global_position.y
+	var d: float = clampf((ponto - cam.global_position).dot(-cam.global_transform.basis.z), 0.3, 6.0)
+	
+	if tela.x > tela.y:
+		var delta_x: float = d * tan(deg_to_rad(cam.fov / 2.0)) * 0.65
+		cam.global_position = _cam_pos_base + cam.global_transform.basis.x * delta_x
+	else:
+		var frac := 0.32 if modo_avatar == "busto" else 0.50
+		cam.global_position = _cam_pos_base + deslocamento_da_camera(cam, d, float(tela.y), float(tela.y * frac))
 
 # ---------- teclado virtual ----------
 # Com o teclado aberto, a interface sobe para ficar acima dele (cobrindo parte da faixa do avatar, só enquanto se digita).
@@ -963,102 +943,7 @@ func _ao_evento_do_modelo(nome: String, dados: Dictionary) -> void:
 		"modelo.erro":
 			_mostrar_modelo(str(dados.get("erro", "Não consegui baixar o modelo.")), false, true)
 
-# ═══════════════════════ PALCO "MODO MEIO" (ESTILO YOUTUBE) & JANELINHA PiP ═══════════════════════
-func _montar_palco_meio() -> void:
-	if _palco_meio != null and is_instance_valid(_palco_meio):
-		return
-	var titulo = ui.get("title_label")
-	if titulo == null:
-		return
-	var barra: Node = titulo.get_parent().get_parent().get_parent()
-	var coluna: Node = barra.get_parent()
-	if coluna == null:
-		return
-	
-	var palco := PanelContainer.new()
-	palco.name = "PalcoMeioYouTube"
-	palco.clip_contents = true
-	palco.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var alt_ini: int = int(clampf(float(tela.y) * 0.34, 195.0, 310.0))
-	palco.custom_minimum_size = Vector2(0, alt_ini)
-	
-	var sb_palco := StyleBoxFlat.new()
-	sb_palco.bg_color = Color(0.055, 0.068, 0.095, 1.0)
-	sb_palco.border_color = Color(0.20, 0.28, 0.38, 0.85)
-	sb_palco.border_width_bottom = 1
-	palco.add_theme_stylebox_override("panel", sb_palco)
-	
-	var camada := Control.new()
-	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	camada.mouse_filter = Control.MOUSE_FILTER_PASS
-	palco.add_child(camada)
-	
-	# Textura ao vivo do Zenith 3D centralizada no Palco Meio
-	var tex_palco := TextureRect.new()
-	tex_palco.name = "TexturaPalcoMeio"
-	tex_palco.set_anchors_preset(Control.PRESET_FULL_RECT)
-	tex_palco.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	tex_palco.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	tex_palco.mouse_filter = Control.MOUSE_FILTER_STOP
-	tex_palco.tooltip_text = "Arraste para os lados para girar o Zenith 3D. Toque duplo centraliza."
-	tex_palco.gui_input.connect(_ao_gui_input_giro)
-	var corpo = ui.get_parent()
-	if corpo != null and corpo.has_method("obter_textura_avatar"):
-		tex_palco.texture = corpo.obter_textura_avatar()
-	camada.add_child(tex_palco)
-	_textura_palco = tex_palco
-	
-	# Barra de controles flutuante no canto superior direito do palco (estilo player do YouTube)
-	var barra_ctrl := HBoxContainer.new()
-	barra_ctrl.add_theme_constant_override("separation", 6)
-	barra_ctrl.anchor_left = 1.0
-	barra_ctrl.anchor_right = 1.0
-	barra_ctrl.anchor_top = 0.0
-	barra_ctrl.anchor_bottom = 0.0
-	barra_ctrl.offset_left = -215
-	barra_ctrl.offset_right = -8
-	barra_ctrl.offset_top = 8
-	barra_ctrl.offset_bottom = 36
-	barra_ctrl.alignment = BoxContainer.ALIGNMENT_END
-	camada.add_child(barra_ctrl)
-	
-	var btn_pip := Button.new()
-	btn_pip.text = "📱 Janelinha"
-	btn_pip.tooltip_text = "Destacar para Modo Janelinha Flutuante (PiP estilo YouTube)"
-	btn_pip.focus_mode = Control.FOCUS_NONE
-	btn_pip.custom_minimum_size = Vector2(86, 26)
-	btn_pip.add_theme_font_size_override("font_size", 11)
-	_estilizar_botao_topo(btn_pip)
-	btn_pip.pressed.connect(func(): definir_modo_layout("flutuante"))
-	barra_ctrl.add_child(btn_pip)
-	
-	var btn_zoom := Button.new()
-	btn_zoom.text = "🔍 Busto"
-	btn_zoom.tooltip_text = "Alternar enquadramento da câmera: Busto / Meio Corpo / Corpo Todo"
-	btn_zoom.focus_mode = Control.FOCUS_NONE
-	btn_zoom.custom_minimum_size = Vector2(68, 26)
-	btn_zoom.add_theme_font_size_override("font_size", 11)
-	_estilizar_botao_topo(btn_zoom)
-	btn_zoom.pressed.connect(alternar_modo_avatar)
-	barra_ctrl.add_child(btn_zoom)
-	_btn_zoom_palco = btn_zoom
-	
-	var btn_rst := Button.new()
-	btn_rst.text = "↺"
-	btn_rst.tooltip_text = "Centralizar rotação 3D de frente"
-	btn_rst.focus_mode = Control.FOCUS_NONE
-	btn_rst.custom_minimum_size = Vector2(28, 26)
-	btn_rst.add_theme_font_size_override("font_size", 11)
-	_estilizar_botao_topo(btn_rst)
-	btn_rst.pressed.connect(_resetar_giro_avatar)
-	barra_ctrl.add_child(btn_rst)
-	
-	coluna.add_child(palco)
-	# Insere logo abaixo da barra de topo (e da faixa de atividade) e acima da área de mensagens do chat
-	var idx_alvo: int = mini(coluna.get_child_count() - 1, barra.get_index() + 2)
-	coluna.move_child(palco, idx_alvo)
-	_palco_meio = palco
-
+# ═══════════════════════ JANELA FLUTUANTE MÓVEL & GIRO 3D ═══════════════════════
 func _dimensoes_janelinha() -> Vector2:
 	match _tam_janelinha_idx:
 		0: return Vector2(mini(136, int(tela.x * 0.34)), mini(188, int(tela.y * 0.25)))
@@ -1072,12 +957,7 @@ func _aplicar_tamanho_janelinha(animar: bool = true) -> void:
 	var y_min := 56.0 + float(_margem_topo())
 	var y_max := maxf(y_min, float(tela.y) - d.y - float(_margem_baixo()) - 68.0)
 	var ny := clampf(_card_movel.position.y, y_min, y_max)
-	var nx := clampf(_card_movel.position.x, 6.0, maxf(6.0, float(tela.x) - d.x - 6.0))
-	# Mantém encostado na borda mais próxima
-	if nx + d.x * 0.5 >= float(tela.x) * 0.5:
-		nx = maxf(6.0, float(tela.x) - d.x - 10.0)
-	else:
-		nx = 10.0
+	var nx := 10.0 if (_card_movel.position.x + d.x * 0.5 < float(tela.x) * 0.5) else maxf(6.0, float(tela.x) - d.x - 10.0)
 	_card_movel.custom_minimum_size = d
 	if animar and _card_movel.is_inside_tree():
 		var tw := _card_movel.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -1100,19 +980,19 @@ func _montar_card_flutuante() -> void:
 	var dim := _dimensoes_janelinha()
 	card.custom_minimum_size = dim
 	card.size = dim
-	var y_ini := 78.0 + float(_margem_topo())
+	var y_ini := 76.0 + float(_margem_topo())
 	if _pos_card_flutuante == Vector2(-1, -1):
 		_pos_card_flutuante = Vector2(maxf(10.0, float(tela.x) - dim.x - 10.0), y_ini)
 	card.position = _pos_card_flutuante
 	card.clip_contents = true
 	
-	# Estilo miniplayer PiP (estilo YouTube) com cantos arredondados, vidro escuro e sombra
+	# Estilo translúcido elegante com cantos arredondados e borda ciano
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.08, 0.10, 0.15, 0.92)
+	sb.bg_color = Color(0.08, 0.10, 0.15, 0.90)
 	sb.border_color = Color(0.28, 0.48, 0.72, 0.72)
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(14)
-	sb.shadow_color = Color(0, 0, 0, 0.52)
+	sb.shadow_color = Color(0, 0, 0, 0.48)
 	sb.shadow_size = 10
 	card.add_theme_stylebox_override("panel", sb)
 	
@@ -1120,9 +1000,9 @@ func _montar_card_flutuante() -> void:
 	vb.add_theme_constant_override("separation", 2)
 	card.add_child(vb)
 	
-	# Barra de arraste do miniplayer (header)
+	# Barra de arraste do card (header)
 	var topo_card := HBoxContainer.new()
-	topo_card.custom_minimum_size.y = 26
+	topo_card.custom_minimum_size.y = 24
 	topo_card.mouse_filter = Control.MOUSE_FILTER_PASS
 	topo_card.gui_input.connect(_ao_gui_input_card)
 	vb.add_child(topo_card)
@@ -1135,26 +1015,16 @@ func _montar_card_flutuante() -> void:
 	alca.mouse_filter = Control.MOUSE_FILTER_PASS
 	topo_card.add_child(alca)
 	
-	# Botão expandir para Modo Meio (estilo YouTube)
-	var btn_meio := Button.new()
-	btn_meio.text = "📺"
-	btn_meio.tooltip_text = "Fixar no Modo Meio (Palco no Topo estilo YouTube)"
-	btn_meio.focus_mode = Control.FOCUS_NONE
-	btn_meio.custom_minimum_size = Vector2(24, 22)
-	btn_meio.add_theme_font_size_override("font_size", 10)
-	_estilizar_botao_topo(btn_meio)
-	btn_meio.pressed.connect(func(): definir_modo_layout("meio"))
-	topo_card.add_child(btn_meio)
-	
-	# Botão redimensionar Janelinha (P / M / G)
+	# Botão alternar tamanho (P / M / G)
 	var btn_tam := Button.new()
 	btn_tam.text = "⤢"
-	btn_tam.tooltip_text = "Mudar tamanho da Janelinha (Compacta / Média / Grande)"
+	btn_tam.tooltip_text = "Mudar tamanho da Janelinha"
 	btn_tam.focus_mode = Control.FOCUS_NONE
-	btn_tam.custom_minimum_size = Vector2(24, 22)
+	btn_tam.custom_minimum_size = Vector2(22, 20)
 	btn_tam.add_theme_font_size_override("font_size", 10)
 	_estilizar_botao_topo(btn_tam)
 	btn_tam.pressed.connect(func():
+		_tocar_ux("click")
 		_tam_janelinha_idx = (_tam_janelinha_idx + 1) % 3
 		_aplicar_tamanho_janelinha(true))
 	topo_card.add_child(btn_tam)
@@ -1164,21 +1034,24 @@ func _montar_card_flutuante() -> void:
 	btn_reset.text = "↺"
 	btn_reset.tooltip_text = "Centralizar avatar de frente"
 	btn_reset.focus_mode = Control.FOCUS_NONE
-	btn_reset.custom_minimum_size = Vector2(22, 22)
+	btn_reset.custom_minimum_size = Vector2(22, 20)
 	btn_reset.add_theme_font_size_override("font_size", 10)
 	_estilizar_botao_topo(btn_reset)
-	btn_reset.pressed.connect(_resetar_giro_avatar)
+	btn_reset.pressed.connect(func():
+		_tocar_ux("click")
+		_resetar_giro_avatar())
 	topo_card.add_child(btn_reset)
 	
-	# Botão minimizar para bolha
+	# Botão minimizar
 	var btn_min := Button.new()
 	btn_min.text = "—"
-	btn_min.tooltip_text = "Recolher janelinha para bolha lateral"
+	btn_min.tooltip_text = "Minimizar avatar"
 	btn_min.focus_mode = Control.FOCUS_NONE
-	btn_min.custom_minimum_size = Vector2(22, 22)
+	btn_min.custom_minimum_size = Vector2(22, 20)
 	btn_min.add_theme_font_size_override("font_size", 10)
 	_estilizar_botao_topo(btn_min)
 	btn_min.pressed.connect(func():
+		_tocar_ux("click")
 		card.visible = false
 		if _bolha_avatar != null:
 			_bolha_avatar.visible = true)
@@ -1202,7 +1075,7 @@ func _montar_card_flutuante() -> void:
 	_textura_avatar = tex_rect
 	
 	raiz.add_child(card)
-	# Posiciona ACIMA de todo o chat/topbar/faixa de atividade e ABAIXO da gaveta e de todos os overlays (Configurações, Boas-vindas, Splash).
+	# Posiciona ACIMA do chat/topbar/atividade e ABAIXO da gaveta, Configurações, Boas-vindas e Splash!
 	var idx_pip: int = raiz.get_child_count() - 1
 	if _escurecer != null and is_instance_valid(_escurecer) and _escurecer.get_parent() == raiz:
 		idx_pip = _escurecer.get_index()
@@ -1222,9 +1095,12 @@ func _montar_card_flutuante() -> void:
 	bolha.visible = false
 	_estilizar_botao_topo(bolha)
 	bolha.pressed.connect(func():
+		_tocar_ux("click")
 		bolha.visible = false
 		if modo_layout == "chat":
-			definir_modo_layout("flutuante")
+			modo_layout = "flutuante"
+			_atualizar_botoes_modo()
+			_posicionar_janela()
 		else:
 			card.visible = true)
 	raiz.add_child(bolha)
@@ -1316,6 +1192,3 @@ func _resetar_giro_avatar() -> void:
 	var avatar = corpo.get_node_or_null("Akira")
 	if avatar != null:
 		avatar.rotation.y = 0.0
-
-func ao_esconder_overlay(_overlay: Control) -> void:
-	_posicionar_janela()

@@ -44,8 +44,9 @@ func montar(ui_node: Node, brain_node: Node, v: VBoxContainer) -> void:
 	brain = brain_node
 	raiz = v
 	ui._section(v, "Chaves de IA")
+	var onde_ch := "neste aparelho" if (OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular")) else "neste computador"
 	ui._hint(v, "Cole aqui a chave de cada serviço. Você pode ter várias por serviço: se uma atingir o limite, o Zenith passa para a próxima sozinho. " +
-		"A chave fica guardada só neste computador e nunca aparece inteira na tela. Nunca cole chave no chat.")
+		"A chave fica guardada criptografada só " + onde_ch + " e nunca aparece inteira na tela. Nunca cole chave no chat.")
 	status = Label.new()
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status.add_theme_font_size_override("font_size", 11)
@@ -96,7 +97,9 @@ func montar(ui_node: Node, brain_node: Node, v: VBoxContainer) -> void:
 		if brain and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain():
 			_dizer("Enviando chave ao Cérebro…", true)
 		else:
-			_dizer("✓ Chave salva (criptografada) no aparelho!", true))
+			_dizer("✓ Chave salva e ativada! Verificando conexão com o provedor…", true)
+			if brain and brain.has_method("chaves_testar"):
+				brain.chaves_testar())
 	linha.add_child(btn)
 	v.add_child(add)
 
