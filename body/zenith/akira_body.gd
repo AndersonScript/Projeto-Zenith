@@ -592,6 +592,8 @@ func _update_transparency():
 		_opacidade_desligar()
 	if _op_ativo:
 		_opacidade_atualizar(alpha)
+	elif _op_sub != null and is_instance_valid(_op_sub) and _op_sub.render_target_update_mode != SubViewport.UPDATE_DISABLED:
+		_opacidade_copiar_camera()
 
 func obter_textura_avatar() -> Texture2D:
 	if _op_sub == null or not is_instance_valid(_op_sub):

@@ -101,7 +101,8 @@ var _frame_ok := false
 var _pitch_sign := 1.0              # sinal que faz a cabeça "baixar" ao girar em torno de _lat
 var _yaw_right_sign := 1.0          # sinal que gira para a DIREITA do personagem
 var _rest_dir: Dictionary = {}      # "r_upper" -> direção em T-pose
-var _rest_rot: Dictionary = {}      # "spine"/"head" -> rotação local de repouso (pra não acumular quadro a quadro)
+var _rest_rot: Dictionary = {}      # "spine"/"head"/braços -> rotação local de repouso (pra não acumular quadro a quadro)
+var _cur_arm_dir: Dictionary = {}   # direção suavizada atual de cada segmento do braço (evita torção axial acumulada)
 var _arms_touched := false
 var _shoulders_touched := false
 # v1.4 — mãos/dedos: módulo ISOLADO (load, não preload; se falhar, as mãos ficam como sempre foram)
@@ -242,6 +243,9 @@ func _capture_rest_dirs():
 	for pre in ["l_", "r_"]:
 		var chain = [[pre + "shoulder", pre + "upper"], [pre + "upper", pre + "lower"], [pre + "lower", pre + "hand"]]
 		for pair in chain:
+			if _has(pair[0]):
+				var b_idx := int(_bones[pair[0]])
+				_rest_rot[pair[0]] = skeleton.get_bone_rest(b_idx).basis.get_rotation_quaternion()
 			if _has(pair[0]) and _has(pair[1]):
 				var a: Vector3 = skeleton.get_bone_global_rest(int(_bones[pair[0]])).origin
 				var b: Vector3 = skeleton.get_bone_global_rest(int(_bones[pair[1]])).origin
@@ -509,8 +513,8 @@ func _update_face(delta: float):
 	if _t > _emotion_until and _life != SPEAKING:
 		emo_target = "neutral"
 	var kf = 1.0 - exp(-delta * 7.0)
-	# v21: falando, a emoção diminui (senão olhos fechados + boca aberta ao mesmo tempo ficam estranhos)
-	var forca_emo = _emotion_strength * (0.85 if _life == SPEAKING else 1.0)
+	# Quando está falando, reduz a força da expressão facial para não somar boca aberta de "happy" + visema "aa"/"oh" (>1.0)
+	var forca_emo = _emotion_strength * (0.34 if _life == SPEAKING else 1.0)
 	for e in EMOTIONS:
 		var alvo = forca_emo if e == emo_target else 0.0
 		_expr_w[e] = lerpf(float(_expr_w[e]), alvo, kf)
@@ -534,20 +538,21 @@ func _update_face(delta: float):
 		emo_close = float(_expr_w["happy"]) * 0.6
 	blink_w *= (1.0 - emo_close)
 
-	# 3) boca ao falar (visemes), com respiros
+	# 3) boca ao falar (visemes), suave e proporcional (sem escancarar)
 	var speaking = (_life == SPEAKING)
 	if speaking:
 		if _t >= _mouth_next:
-			if randf() < 0.16:
-				_mouth_amp = 0.0                              # pausa curta, como entre palavras
-				_mouth_next = _t + randf_range(0.10, 0.22)
+			if randf() < 0.20:
+				_mouth_amp = 0.0                              # pausa curta natural entre sílabas
+				_mouth_next = _t + randf_range(0.09, 0.19)
 			else:
 				_mouth_target = VISEMES[randi() % VISEMES.size()]
-				_mouth_amp = randf_range(0.18, 0.55)      # v21: era 0.30–0.85 (boca escancarada)
-				_mouth_next = _t + randf_range(0.07, 0.17)
+				var teto_v := 0.24 if (_mouth_target == "aa" or _mouth_target == "oh") else 0.30
+				_mouth_amp = randf_range(0.09, teto_v)
+				_mouth_next = _t + randf_range(0.07, 0.15)
 	else:
 		_mouth_amp = 0.0
-	var km = 1.0 - exp(-delta * 22.0)
+	var km = 1.0 - exp(-delta * 18.0)
 	for v in VISEMES:
 		var alvo_v = _mouth_amp if (speaking and v == _mouth_target) else 0.0
 		_mouth_cur[v] = lerpf(float(_mouth_cur[v]), alvo_v, km)
@@ -678,10 +683,10 @@ func _arm_targets(side: float, pre: String) -> Array:
 		t_up = _dir(0.17 + sway, -0.98, 0.05 + br, side)
 		t_lo = _dir(0.06 + sway * 0.5, -0.93, 0.32 + br, side)
 		if _life == SPEAKING and nivel != "desligado":
-			# gesticulação leve do braço direito ao falar
-			if side > 0.0:
-				var k = 0.5 + 0.5 * sin(_t * 2.1)
-				t_lo = _dir(0.04 - 0.1 * k, -0.62 + 0.45 * k, 0.55, side)
+			# gesticulação sutil e equilibrada nos DOIS braços ao falar (sem torcer o punho)
+			var fase_b := 0.0 if side > 0.0 else 2.1
+			var k = 0.5 + 0.5 * sin(_t * 1.8 + fase_b)
+			t_lo = _dir(0.08, -0.82 + 0.18 * k, 0.42, side)
 	else:
 		t_up = _rest_dir.get(pre + "upper", _dir(1.0, 0.0, 0.0, side))
 		t_lo = _rest_dir.get(pre + "lower", _dir(1.0, 0.0, 0.0, side))
@@ -738,8 +743,8 @@ func _gesture_arm(side: float, gt: float) -> Array:
 func _update_arms(delta: float):
 	if not (bracos_naturais or _gesture != "" or _arms_touched or _mov.has("braco_dir") or _mov.has("braco_esq")):
 		return
-	var k = 1.0 - exp(-delta * 7.0)
-	# ombros primeiro (os braços são filhos deles): levantam em "ombros", senão ficam no repouso
+	var k = 1.0 - exp(-delta * 7.5)
+	# ombros primeiro (reset para repouso antes de mirar -> zero torção acumulada!)
 	var lift = 0.0
 	if _gesture == "ombros":
 		lift = _envelope(_gesture_t(), _g_dur)
@@ -747,8 +752,14 @@ func _update_arms(delta: float):
 		for pre0 in ["r_", "l_"]:
 			var key_sh = pre0 + "shoulder"
 			if _has(key_sh) and _has(pre0 + "upper") and _rest_dir.has(key_sh):
-				var alvo_sh: Vector3 = (_rest_dir[key_sh] + _up * (0.35 * lift)).normalized()
-				_aim(int(_bones[key_sh]), int(_bones[pre0 + "upper"]), alvo_sh, 1.0 - exp(-delta * 10.0))
+				var b_sh := int(_bones[key_sh])
+				if _rest_rot.has(key_sh):
+					skeleton.set_bone_pose_rotation(b_sh, _rest_rot[key_sh])
+				var alvo_sh: Vector3 = (_rest_dir[key_sh] + _up * (0.24 * lift)).normalized()
+				var cur_sh: Vector3 = _cur_arm_dir.get(key_sh, _rest_dir[key_sh])
+				cur_sh = cur_sh.slerp(alvo_sh, 1.0 - exp(-delta * 8.0)).normalized()
+				_cur_arm_dir[key_sh] = cur_sh
+				_aim(b_sh, int(_bones[pre0 + "upper"]), cur_sh, 1.0)
 				_shoulders_touched = true
 	for pre in ["r_", "l_"]:
 		var side = 1.0 if pre == "r_" else -1.0
@@ -757,10 +768,30 @@ func _update_arms(delta: float):
 		var tg = _arm_targets(side, pre)
 		var kk = k
 		if _gesture == "acenar" or _gesture == "comemorar" or _mov.has("braco_dir") or _mov.has("braco_esq"):
-			kk = 1.0 - exp(-delta * 14.0)          # gesto/movimento: mais rápido que a pose parada
-		_aim(int(_bones[pre + "upper"]), int(_bones[pre + "lower"]), tg[0], kk)
+			kk = 1.0 - exp(-delta * 12.0)
+		var k_up: String = str(pre) + "upper"
+		var k_lo: String = str(pre) + "lower"
+		var dir_up_alvo: Vector3 = (tg[0] as Vector3).normalized()
+		var dir_lo_alvo: Vector3 = (tg[1] as Vector3).normalized()
+		# Trava anatômica de cotovelo: impede o antebraço de dobrar 180° para trás por dentro do braço
+		if dir_lo_alvo.dot(dir_up_alvo) < -0.55:
+			dir_lo_alvo = (dir_lo_alvo + _fwd * 0.55 + _lat * (0.15 * side)).normalized()
+		var cur_up: Vector3 = _cur_arm_dir.get(k_up, dir_up_alvo)
+		var cur_lo: Vector3 = _cur_arm_dir.get(k_lo, dir_lo_alvo)
+		cur_up = cur_up.slerp(dir_up_alvo, kk).normalized()
+		cur_lo = cur_lo.slerp(dir_lo_alvo, kk).normalized()
+		_cur_arm_dir[k_up] = cur_up
+		_cur_arm_dir[k_lo] = cur_lo
+		# Reseta rotação local para o repouso antes de aplicar o swing -> ZERO torção axial acumulada!
+		var b_up := int(_bones[k_up])
+		var b_lo := int(_bones[k_lo])
+		if _rest_rot.has(k_up):
+			skeleton.set_bone_pose_rotation(b_up, _rest_rot[k_up])
+		if _rest_rot.has(k_lo):
+			skeleton.set_bone_pose_rotation(b_lo, _rest_rot[k_lo])
+		_aim(b_up, b_lo, cur_up, 1.0)
 		if _has(pre + "hand"):
-			_aim(int(_bones[pre + "lower"]), int(_bones[pre + "hand"]), tg[1], kk)
+			_aim(b_lo, int(_bones[pre + "hand"]), cur_lo, 1.0)
 		_arms_touched = true
 
 

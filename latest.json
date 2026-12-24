@@ -32,12 +32,12 @@
     "tamanho": 12782131
   },
   "android": {
-    "versao": "1.28",
+    "versao": "1.29",
     "arquivo": "Zenith.apk",
-    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.28",
-    "sha256": "bad2fc8e8aefb26965d7c5bf08e078fd1a74133711511e9a90eb49f8b90404c7",
-    "tamanho": 46839157,
-    "notas": "Zenith v1.28 (Base Funcional 6fac25c Restaurada + Zenith 1.0 Exclusivo): 1 unica tela inicial animada (sem duplicata Android 12+), Boas-vindas so na 1a vez, API Gemini/Groq/OpenAI/Claude com teste real ao vivo e autodescoberta de modelos, Conexao limpa 100% celular + Wi-Fi PC + Ponte E-mail destravada, Voz pt-BR nativa e novo sistema de sons e transicoes suaves em botoes, menus e microfone."
+    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.29",
+    "sha256": "35142699e04fb9c4f589d72d7a24dec03cd0a857bee50c14188fdaa49b08b2c9",
+    "tamanho": 46954462,
+    "notas": "Zenith v1.29: abertura imediata sem tela preta no atalho, correcao de boca e articulacoes dos dois bracos + compilador <criar_movimento> e Six-Seven, geracao real de imagens no chat, equacoes matematicas estilo matplotlib ($$...$$ e simbolos Unicode), area de Programacao restaurada, Modo Meio estilo YouTube + botoes faceis de Mover Eixos e Rotacionar o VRM (inclusive na Biblioteca e Programacao) e microfone com escrita automatica ao vivo enquanto fala."
   },
   "vrm": {
     "versao": "1.0",
@@ -47,6 +47,6 @@
     "tamanho": 16383668,
     "notas": "Avatar 3D oficial humanoide VRM da Zenith criado pelo Anderson com textura personalizada esmeralda steampunk."
   },
-  "version": "1.28",
-  "notes": "Zenith v1.28: Base funcional restaurada com avatar Zenith 1.0 exclusivo, 1 tela inicial animada, API e Conexao corrigidas, voz pt-BR e sons/animacoes suaves de interface e microfone."
+  "version": "1.29",
+  "notes": "Zenith v1.29: Abertura imediata sem tela preta, boca e bracos corrigidos + criacao de movimentos com as duas maos, geracao real de imagens, equacoes matematicas estilo matplotlib, Programacao + controles de eixos do VRM e microfone com escrita automatica ao vivo."
 }

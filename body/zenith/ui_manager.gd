@@ -507,6 +507,9 @@ func _build_root():
 	projetos_overlay = _build_projetos_overlay()      # v1.6
 	projetos_overlay.visible = false
 	root.add_child(projetos_overlay)
+	programacao_overlay = _build_programacao_overlay()
+	programacao_overlay.visible = false
+	root.add_child(programacao_overlay)
 
 	# v13 — por último, pra ficar por cima de tudo (inclusive Configurações)
 	avatar_loading_overlay = _build_avatar_loading_overlay()
@@ -665,6 +668,12 @@ func _build_sidebar() -> PanelContainer:
 		if brain: brain.request_projetos()
 		_show_overlay(projetos_overlay, projetos_card))
 	sidebar.add_child(projetos_btn)
+
+	var prog_btn = _make_button("💻  Programação", Color(0, 0, 0, 0), BG_SURFACE_2)
+	prog_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	prog_btn.pressed.connect(func():
+		_show_overlay(programacao_overlay, programacao_card))
+	sidebar.add_child(prog_btn)
 
 	var rotulo_conv = Label.new()                   # v1.7: no lugar da linha separadora
 	rotulo_conv.text = "CONVERSAS"
@@ -1308,7 +1317,7 @@ func _on_chat_image(path: String, caption: String, autor: String = ""):
 	rect.texture = tex
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	var w = 420.0
+	var w = minf(420.0, maxf(180.0, _largura_max_balao() - 24.0))
 	var h = clampf(w * float(img.get_height()) / maxf(float(img.get_width()), 1.0), 80.0, 420.0)
 	rect.custom_minimum_size = Vector2(w, h)
 	col.add_child(rect)
@@ -1618,9 +1627,39 @@ func _on_input_gui_input(event):
 	input_field.accept_event()
 
 
+func _normalizar_caminho_anexo(caminho: String) -> String:
+	if caminho.is_empty():
+		return ""
+	if caminho.begins_with("content://") or "%3A" in caminho or "%2F" in caminho or caminho.get_extension() == "":
+		var f = FileAccess.open(caminho, FileAccess.READ)
+		if f != null:
+			var buf: PackedByteArray = f.get_buffer(mini(f.get_length(), 10 * 1024 * 1024))
+			f.close()
+			if not buf.is_empty():
+				var pasta = OS.get_user_data_dir().path_join("colados")
+				DirAccess.make_dir_recursive_absolute(pasta)
+				var carimbo = str(Time.get_unix_time_from_system()) + "_" + str(randi() % 1000)
+				var img := Image.new()
+				if img.load_jpg_from_buffer(buf) == OK or img.load_png_from_buffer(buf) == OK or img.load_webp_from_buffer(buf) == OK:
+					var dest_img = pasta.path_join("foto_" + carimbo + ".jpg")
+					if img.save_jpg(dest_img, 0.90) == OK:
+						return dest_img
+				else:
+					var ext_orig := caminho.uri_decode().get_extension().to_lower()
+					if ext_orig.is_empty() or ext_orig.length() > 5:
+						ext_orig = "txt"
+					var dest_arq = pasta.path_join("anexo_" + carimbo + "." + ext_orig)
+					var fw = FileAccess.open(dest_arq, FileAccess.WRITE)
+					if fw:
+						fw.store_buffer(buf)
+						fw.close()
+						return dest_arq
+	return caminho
+
 # v1.0.1 — colar/escolher VÁRIOS: cada anexo ENTRA na lista em vez de substituir o anterior.
 # Era esse o defeito que o Anderson descreveu ("não consigo colocar mais de um arquivo no mesmo prompt").
 func _adicionar_anexo(caminho: String, rotulo: String = "") -> void:
+	caminho = _normalizar_caminho_anexo(caminho)
 	if caminho.is_empty():
 		return
 	if not _pending_attachment_paths.has(caminho):
@@ -1885,11 +1924,11 @@ func _send():
 	call_deferred("_ajustar_altura_entrada")
 	var texto_balao = text
 	if anexos.size() == 1:
-		texto_balao = ("📎 " + anexo.get_file() + ("\n" + text if not text.is_empty() else ""))
+		texto_balao = ("📎 " + anexo.get_file().uri_decode() + ("\n" + text if not text.is_empty() else ""))
 	elif anexos.size() > 1:
 		var nomes: PackedStringArray = []
 		for p in anexos:
-			nomes.append(str(p).get_file())
+			nomes.append(str(p).get_file().uri_decode())
 		texto_balao = ("📎 " + str(anexos.size()) + " anexos: " + ", ".join(nomes)
 			+ ("\n" + text if not text.is_empty() else ""))
 	_add_bubble(texto_balao if not texto_balao.is_empty() else "📎 (anexo)", "user")
@@ -3659,12 +3698,13 @@ func _settings_tab_body() -> ScrollContainer:
 		"reempacota e reinicia o Zenith já com o avatar novo. Leva de 1 a alguns minutos (na primeira " +
 		"vez é mais demorado). Se algo faltar, a Zenith explica no chat — ou digite /avatar_diag.")
 
-	_section(v, "Editor do Godot (só se o Zenith não achar sozinho)")
-	_hint(v, "Pra importar, o Zenith usa o editor do Godot em segundo plano, sem abrir janela. Ele procura " +
-		"sozinho (pasta tools/godot do Zenith, Downloads, Desktop...). Deixe em branco a menos que a " +
-		"Zenith diga que não achou — aí aponte o Godot_v4.x_win64.exe.")
-	_labeled_field_with_browse(v, "Editor do Godot (Godot_v4.x_win64.exe)", "vrm_auto_import_godot_bin",
-		PackedStringArray(["*.exe ; Godot"]))
+	if OS.get_name() != "Android":
+		_section(v, "Editor do Godot (só se o Zenith não achar sozinho)")
+		_hint(v, "Pra importar, o Zenith usa o editor do Godot em segundo plano, sem abrir janela. Ele procura " +
+			"sozinho (pasta tools/godot do Zenith, Downloads, Desktop...). Deixe em branco a menos que a " +
+			"Zenith diga que não achou — aí aponte o Godot_v4.x_win64.exe.")
+		_labeled_field_with_browse(v, "Editor do Godot (Godot_v4.x_win64.exe)", "vrm_auto_import_godot_bin",
+			PackedStringArray(["*.exe ; Godot"]))
 
 	# FEATURE ("recarregar" sem reabrir o seletor): útil quando você
 	# SUBSTITUI o arquivo no mesmo caminho de sempre (mesmo nome) — o
@@ -4403,8 +4443,94 @@ func _esc_bb(s: String) -> String:
 	return s.replace("[", "[lb]")
 
 
+const _MAPA_SUP := {"0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ"}
+const _MAPA_SUB := {"0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎", "a": "ₐ", "e": "ₑ", "o": "ₒ", "x": "ₓ", "i": "ᵢ", "j": "ⱼ", "k": "ₖ", "m": "ₘ", "n": "ₙ", "p": "ₚ", "s": "ₛ", "t": "ₜ"}
+
+func _aplicar_mapa_chars(txt: String, mapa: Dictionary) -> String:
+	var out := ""
+	for i in range(txt.length()):
+		var ch := txt.substr(i, 1)
+		if not mapa.has(ch):
+			return ""
+		out += str(mapa[ch])
+	return out
+
+func _formatar_expressao_tex(expr: String) -> String:
+	var e := expr.strip_edges()
+	e = e.replace("\\,", " ").replace("\\;", " ").replace("\\:", " ").replace("\\!", "").replace("\\quad", "  ")
+	var rx_txt := RegEx.create_from_string("\\\\(?:text|mathrm|mathbf|mathit)\\{([^{}]*)\\}")
+	if rx_txt:
+		e = rx_txt.sub(e, "$1", true)
+	var rx_frac := RegEx.create_from_string("\\\\frac\\{([^{}]+)\\}\\{([^{}]+)\\}")
+	if rx_frac:
+		for _p in range(3):
+			e = rx_frac.sub(e, "($1)/($2)", true)
+	var rx_sqrt := RegEx.create_from_string("\\\\sqrt\\{([^{}]+)\\}")
+	if rx_sqrt:
+		for _p in range(2):
+			e = rx_sqrt.sub(e, "√($1)", true)
+	var simbolos := [
+		["\\cdot", "·"], ["\\times", "×"], ["\\div", "÷"], ["\\pm", "±"], ["\\mp", "∓"],
+		["\\approx", "≈"], ["\\neq", "≠"], ["\\leq", "≤"], ["\\geq", "≥"], ["\\le", "≤"], ["\\ge", "≥"],
+		["\\infty", "∞"], ["\\rightarrow", "→"], ["\\to", "→"], ["\\leftarrow", "←"], ["\\Rightarrow", "⇒"],
+		["\\Delta", "Δ"], ["\\Omega", "Ω"], ["\\Sigma", "Σ"], ["\\Pi", "Π"],
+		["\\alpha", "α"], ["\\beta", "β"], ["\\gamma", "γ"], ["\\delta", "δ"], ["\\theta", "θ"],
+		["\\lambda", "λ"], ["\\mu", "μ"], ["\\pi", "π"], ["\\rho", "ρ"], ["\\sigma", "σ"], ["\\tau", "τ"], ["\\phi", "φ"], ["\\omega", "ω"],
+		["\\sqrt", "√"], ["\\degree", "°"], ["^\\circ", "°"]
+	]
+	for par in simbolos:
+		e = e.replace(par[0], par[1])
+	var rx_sup_b := RegEx.create_from_string("\\^\\{([^{}]+)\\}")
+	if rx_sup_b:
+		for m in rx_sup_b.search_all(e):
+			var conv := _aplicar_mapa_chars(m.get_string(1), _MAPA_SUP)
+			if conv != "":
+				e = e.replace(m.get_string(0), conv)
+			else:
+				e = e.replace(m.get_string(0), "^(" + m.get_string(1) + ")")
+	var rx_sup_1 := RegEx.create_from_string("\\^([0-9+\\-ni])")
+	if rx_sup_1:
+		for m in rx_sup_1.search_all(e):
+			var conv := _aplicar_mapa_chars(m.get_string(1), _MAPA_SUP)
+			if conv != "":
+				e = e.replace(m.get_string(0), conv)
+	var rx_sub_b := RegEx.create_from_string("_\\{([^{}]+)\\}")
+	if rx_sub_b:
+		for m in rx_sub_b.search_all(e):
+			var conv := _aplicar_mapa_chars(m.get_string(1), _MAPA_SUB)
+			if conv != "":
+				e = e.replace(m.get_string(0), conv)
+			else:
+				e = e.replace(m.get_string(0), "_(" + m.get_string(1) + ")")
+	var rx_sub_1 := RegEx.create_from_string("_([0-9+\\-aeoxijkmnpst])")
+	if rx_sub_1:
+		for m in rx_sub_1.search_all(e):
+			var conv := _aplicar_mapa_chars(m.get_string(1), _MAPA_SUB)
+			if conv != "":
+				e = e.replace(m.get_string(0), conv)
+	e = e.replace("{", "").replace("}", "")
+	return e.strip_edges()
+
+func _converter_latex_inline(s: String) -> String:
+	if not ("$" in s or "\\(" in s):
+		return s
+	var rx_in := RegEx.create_from_string("(?<!\\$)\\$(?!\\$)([^$\\n]{1,140}?)(?<!\\$)\\$(?!\\$)|\\\\\\((.+?)\\\\\\)")
+	if rx_in == null:
+		return s
+	var offset := 0
+	var out := ""
+	for m in rx_in.search_all(s):
+		out += s.substr(offset, m.get_start() - offset)
+		var conteudo := m.get_string(1) if m.get_string(1) != "" else m.get_string(2)
+		var bonito := _formatar_expressao_tex(conteudo)
+		out += "[color=#b8f2dc]" + bonito + "[/color]"
+		offset = m.get_end()
+	out += s.substr(offset)
+	return out
+
 func _md_inline(s: String) -> String:
 	s = _re_codigo.sub(s, "[bgcolor=#" + _hex_codigo() + "][code]$1[/code][/bgcolor]", true)
+	s = _converter_latex_inline(s)
 	s = _re_negrito.sub(s, "[b]$1[/b]", true)
 	s = _re_italico.sub(s, "[i]$1[/i]", true)
 	return s
@@ -4552,13 +4678,12 @@ func _numero_da_equacao(caption: String) -> int:
 
 
 func _inserir_equacao_inline(n: int, tex: ImageTexture, img: Image, path: String) -> bool:
-	# a imagem pode chegar um instante antes de o balão da resposta terminar de nascer: só espera se ainda há streaming
-	var tentativas: int = 8 if (_stream_criando or _stream_label != null) else 1
+	# a imagem pode chegar um instante antes de o balão da resposta terminar de nascer
+	var tentativas: int = 10
 	for _i in range(tentativas):
 		if _tentar_inserir_equacao(n, tex, img, path):
 			return true
-		if tentativas > 1:
-			await get_tree().create_timer(0.18).timeout
+		await get_tree().create_timer(0.15).timeout
 	return false
 
 
@@ -5131,11 +5256,66 @@ func _tick_progresso(delta: float) -> void:
 # ======================================================================
 var projetos_overlay: Control
 var projetos_card: Control
+var programacao_overlay: Control
+var programacao_card: Control
+var programacao_page: RefCounted
 var projetos_abas_box: VBoxContainer          # v1.6.1: duas fileiras de abas (o que ela criou / o que ela usa como base)
 var projetos_fonte_dialog: FileDialog           # v1.6.1: seletor de documento para a biblioteca
 var projetos_list_box: VBoxContainer
 var projetos_dados_cache: Dictionary = {}
 var projetos_aba: String = "programas"
+
+
+func _build_programacao_overlay() -> Control:
+	var overlay = Control.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var dim = ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.65)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(func(ev):
+		if ev is InputEventMouseButton and ev.pressed:
+			_hide_overlay(programacao_overlay))
+	overlay.add_child(dim)
+
+	var card = PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _panel_style(BG_SURFACE, 16, CYAN, 1))
+	card.anchor_left = 0.10
+	card.anchor_right = 0.80
+	card.anchor_top = 0.06
+	card.anchor_bottom = 0.94
+	overlay.add_child(card)
+	programacao_card = card
+
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	var margin = MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 16)
+	margin.add_child(vbox)
+	card.add_child(margin)
+
+	var header = HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	header.name = "HeaderProgramacao"
+	vbox.add_child(header)
+	var title = Label.new()
+	title.text = "💻 Programação Zenith"
+	title.add_theme_color_override("font_color", CYAN)
+	title.add_theme_font_size_override("font_size", 18)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title)
+	var close_btn = _make_button("Fechar", BG_SURFACE_2, BG_SURFACE_3)
+	close_btn.pressed.connect(func(): _hide_overlay(programacao_overlay))
+	header.add_child(close_btn)
+
+	var sc = _script_opcional("res://zenith_programacao_page.gd")
+	if sc:
+		programacao_page = sc.new()
+		programacao_page.montar(self, brain, vbox)
+	return overlay
 
 
 func _build_projetos_overlay() -> Control:
@@ -5640,38 +5820,37 @@ func _build_animated_splash() -> void:
 	
 	_raiz_ui.add_child(splash)
 	
-	icon_mask.scale = Vector2(0.72, 0.72)
-	icon_mask.modulate.a = 0.0
+	icon_mask.scale = Vector2(1.0, 1.0)
+	icon_mask.modulate.a = 1.0
 	lbl_welcome.modulate.a = 0.0
 	rodape_box.modulate.a = 0.0
+	barra_fill.size.x = 42.0
 	var tw_in := splash.create_tween().set_parallel(true)
-	tw_in.tween_property(icon_mask, "scale", Vector2(1.0, 1.0), 0.50).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw_in.tween_property(icon_mask, "modulate:a", 1.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw_in.tween_property(lbl_welcome, "modulate:a", 1.0, 0.42).set_delay(0.12).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw_in.tween_property(rodape_box, "modulate:a", 1.0, 0.40).set_delay(0.18)
-	tw_in.tween_property(barra_fill, "size:x", 156.0, 1.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tw_in.tween_property(lbl_welcome, "modulate:a", 1.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw_in.tween_property(rodape_box, "modulate:a", 1.0, 0.25)
+	tw_in.tween_property(barra_fill, "size:x", 156.0, 1.05).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	
 	var tw_float := icon_mask.create_tween().set_loops()
-	tw_float.tween_property(icon_mask, "position:y", 35.0, 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tw_float.tween_property(icon_mask, "position:y", 45.0, 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw_float.tween_property(icon_mask, "position:y", 36.0, 0.75).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw_float.tween_property(icon_mask, "position:y", 44.0, 0.75).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	
 	var tw_orb := palco_logo.create_tween().set_loops().set_parallel(true)
-	tw_orb.tween_property(anel_ext, "rotation", TAU, 2.4).from(0.0)
-	tw_orb.tween_property(anel_int, "rotation", -TAU, 3.2).from(0.0)
+	tw_orb.tween_property(anel_ext, "rotation", TAU, 2.2).from(0.0)
+	tw_orb.tween_property(anel_int, "rotation", -TAU, 3.0).from(0.0)
 	
 	var tw_aura := aura.create_tween().set_loops()
-	tw_aura.tween_property(aura, "scale", Vector2(1.16, 1.16), 0.85).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tw_aura.tween_property(aura, "scale", Vector2(0.92, 0.92), 0.85).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw_aura.tween_property(aura, "scale", Vector2(1.14, 1.14), 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw_aura.tween_property(aura, "scale", Vector2(0.94, 0.94), 0.80).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	
 	var tw_dots := lbl_status.create_tween().set_loops()
 	tw_dots.tween_callback(func(): lbl_status.text = "iniciando.")
-	tw_dots.tween_interval(0.26)
+	tw_dots.tween_interval(0.22)
 	tw_dots.tween_callback(func(): lbl_status.text = "iniciando..")
-	tw_dots.tween_interval(0.26)
+	tw_dots.tween_interval(0.22)
 	tw_dots.tween_callback(func(): lbl_status.text = "iniciando...")
-	tw_dots.tween_interval(0.30)
+	tw_dots.tween_interval(0.26)
 	
-	get_tree().create_timer(1.65).timeout.connect(func():
+	get_tree().create_timer(1.15).timeout.connect(func():
 		if is_instance_valid(splash):
 			if get_node_or_null("/root/ZenithUX") != null:
 				get_node("/root/ZenithUX").tocar("menu_open")

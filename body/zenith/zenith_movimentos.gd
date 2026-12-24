@@ -134,6 +134,28 @@ func _carregar_padroes():
 			{"alvo": "rosto:happy", "chaves": [[0.0, 0.0], [0.3, 0.8], [1.4, 0.8], [1.8, 0.0]]}
 		]
 	}
+	_clips["six_seven"] = {
+		"nome": "six_seven", "duracao": 1.6, "repetir": 2, "suave": true, "mao": "aberta",
+		"faixas": [
+			{"alvo": "cabeca_roll", "chaves": [[0.0, 0.0], [0.4, 8.0], [0.8, -8.0], [1.2, 8.0], [1.6, 0.0]]},
+			{"alvo": "corpo_roll", "chaves": [[0.0, 0.0], [0.4, 3.0], [0.8, -3.0], [1.2, 3.0], [1.6, 0.0]]},
+			{"alvo": "braco_dir", "chaves": [
+				[0.0, 0.18, -0.88, 0.20, 0.15, -0.10, 0.88, 0.90],
+				[0.4, 0.24, -0.55, 0.42, 0.18, 0.48, 0.82, 0.98],
+				[0.8, 0.20, -0.84, 0.26, 0.15, -0.25, 0.86, 0.98],
+				[1.2, 0.24, -0.55, 0.42, 0.18, 0.48, 0.82, 0.98],
+				[1.6, 0.18, -0.88, 0.20, 0.15, -0.10, 0.88, 0.90]
+			]},
+			{"alvo": "braco_esq", "chaves": [
+				[0.0, 0.24, -0.55, 0.42, 0.18, 0.48, 0.82, 0.90],
+				[0.4, 0.20, -0.84, 0.26, 0.15, -0.25, 0.86, 0.98],
+				[0.8, 0.24, -0.55, 0.42, 0.18, 0.48, 0.82, 0.98],
+				[1.2, 0.20, -0.84, 0.26, 0.15, -0.25, 0.86, 0.98],
+				[1.6, 0.24, -0.55, 0.42, 0.18, 0.48, 0.82, 0.90]
+			]},
+			{"alvo": "rosto:happy", "chaves": [[0.0, 0.55], [0.8, 0.80], [1.6, 0.55]]}
+		]
+	}
 
 func _carregar_locais() -> void:
 	if not FileAccess.file_exists(MOV_LOCAL_PATH):
@@ -172,11 +194,123 @@ func definir_todos(clips) -> void:
 		if clips[k] is Dictionary:
 			_clips[str(k)] = (clips[k] as Dictionary).duplicate(true)
 
+func _vetor_braco_de_graus(braco_deg: float, abrir_deg: float, cotovelo_deg: float, peso: float) -> Array:
+	# Converte ângulos intuitivos gerados pela IA em direções 3D anatômicas sem dobrar o cotovelo ao avesso:
+	# braco_deg: negativo levanta o braço (-90 = horizontal à frente, -150 = pro alto, 0 = relaxado para baixo)
+	# abrir_deg: 0..120 abre o braço para a lateral
+	# cotovelo_deg: 0..135 dobra o antebraço para frente/cima
+	var elev := clampf(-braco_deg, -35.0, 168.0)
+	var ab := deg_to_rad(clampf(abrir_deg, 10.0, 115.0))
+	var er := deg_to_rad(elev)
+	var uy := -cos(er)
+	var h := sin(er)
+	var ux := maxf(0.14, sin(ab) * maxf(0.28, absf(h)))
+	var uz := cos(ab) * h + 0.08
+	var v_up := Vector3(ux, uy, uz).normalized()
+
+	var cot := clampf(cotovelo_deg, 12.0, 132.0)
+	var er_lo := deg_to_rad(clampf(elev + cot, -20.0, 175.0))
+	var ly := -cos(er_lo)
+	var h_lo := sin(er_lo)
+	var lx := maxf(0.08, ux * 0.62)
+	var lz := maxf(0.18, absf(h_lo) * 0.82 + 0.16)
+	var v_lo := Vector3(lx, ly, lz).normalized()
+	return [v_up.x, v_up.y, v_up.z, v_lo.x, v_lo.y, v_lo.z, clampf(peso, 0.0, 1.0)]
+
+func _normalizar_clipe(clipe: Dictionary) -> Dictionary:
+	var c := clipe.duplicate(true)
+	if c.has("faixas") and c["faixas"] is Array and not (c["faixas"] as Array).is_empty():
+		return c
+	if not c.has("quadros") or not (c["quadros"] is Array):
+		return c
+	var quadros: Array = c["quadros"]
+	if quadros.size() < 2:
+		return c
+	var dur := maxf(0.4, float(c.get("duracao", 1.6)))
+	var faixas: Array = []
+	var escalares_map := {
+		"corpo_x": "corpo_x", "corpo_y": "corpo_y", "corpo_z": "corpo_z",
+		"corpo_giro": "corpo_giro", "corpo_yaw": "corpo_giro",
+		"corpo_pitch": "corpo_pitch", "tronco_pitch": "corpo_pitch",
+		"corpo_roll": "corpo_roll", "tronco_roll": "corpo_roll",
+		"cabeca_yaw": "cabeca_yaw", "cabeca_pitch": "cabeca_pitch", "cabeca_roll": "cabeca_roll"
+	}
+	var trilhas_esc: Dictionary = {}
+	var tem_dir := false
+	var tem_esq := false
+	for q in quadros:
+		if not (q is Dictionary):
+			continue
+		if q.has("braco_dir") or q.has("abrir_dir") or q.has("cotovelo_dir"):
+			tem_dir = true
+		if q.has("braco_esq") or q.has("abrir_esq") or q.has("cotovelo_esq"):
+			tem_esq = true
+		for k_in in escalares_map.keys():
+			if q.has(k_in):
+				trilhas_esc[escalares_map[k_in]] = true
+
+	for alvo_esc in trilhas_esc.keys():
+		var ch_esc: Array = []
+		for q in quadros:
+			if not (q is Dictionary):
+				continue
+			var tq := clampf(float(q.get("t", 0.0)), 0.0, dur)
+			var val := 0.0
+			for k_in in escalares_map.keys():
+				if escalares_map[k_in] == alvo_esc and q.has(k_in):
+					val = float(q[k_in])
+					break
+			ch_esc.append([tq, val])
+		if ch_esc.size() >= 2:
+			faixas.append({"alvo": alvo_esc, "chaves": ch_esc})
+
+	if tem_dir:
+		var ch_d: Array = []
+		for i in range(quadros.size()):
+			var q = quadros[i]
+			if not (q is Dictionary):
+				continue
+			var tq := clampf(float(q.get("t", 0.0)), 0.0, dur)
+			var bd := float(q.get("braco_dir", 0.0))
+			var ad := float(q.get("abrir_dir", 22.0))
+			var cd := float(q.get("cotovelo_dir", 35.0 if absf(bd) > 5.0 else 14.0))
+			var p := 0.95 if (absf(bd) > 1.0 or cd > 20.0 or (i > 0 and i < quadros.size() - 1)) else 0.15
+			var vd := _vetor_braco_de_graus(bd, ad, cd, p)
+			vd.push_front(tq)
+			ch_d.append(vd)
+		if ch_d.size() >= 2:
+			faixas.append({"alvo": "braco_dir", "chaves": ch_d})
+
+	if tem_esq:
+		var ch_e: Array = []
+		for i in range(quadros.size()):
+			var q = quadros[i]
+			if not (q is Dictionary):
+				continue
+			var tq := clampf(float(q.get("t", 0.0)), 0.0, dur)
+			var be := float(q.get("braco_esq", 0.0))
+			var ae := float(q.get("abrir_esq", 22.0))
+			var ce := float(q.get("cotovelo_esq", 35.0 if absf(be) > 5.0 else 14.0))
+			var p := 0.95 if (absf(be) > 1.0 or ce > 20.0 or (i > 0 and i < quadros.size() - 1)) else 0.15
+			var ve := _vetor_braco_de_graus(be, ae, ce, p)
+			ve.push_front(tq)
+			ch_e.append(ve)
+		if ch_e.size() >= 2:
+			faixas.append({"alvo": "braco_esq", "chaves": ch_e})
+
+	c["duracao"] = dur
+	c["suave"] = bool(c.get("suave", true))
+	if not c.has("repetir"):
+		c["repetir"] = 2 if dur <= 1.8 else 1
+	c["faixas"] = faixas
+	return c
+
 func adicionar(nome: String, clipe: Dictionary) -> bool:
 	var n := nome.strip_edges().to_lower()
 	if n == "" or clipe.is_empty():
 		return false
-	_clips[n] = clipe.duplicate(true)
+	var norm := _normalizar_clipe(clipe)
+	_clips[n] = norm
 	_salvar_locais(n, _clips[n])
 	return true
 

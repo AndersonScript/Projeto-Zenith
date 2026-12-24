@@ -39,10 +39,20 @@ var _btn_max_ref: Button = null
 var _cam_pos_base: Vector3 = Vector3.ZERO
 var _menu_btn: Button = null
 
-# Janela Flutuante Móvel (PiP) e Giro 3D
+# Janela Flutuante Móvel (PiP), Modo Meio (estilo YouTube) e Controles de Eixos / Rotação 3D
 var _card_movel: PanelContainer = null
 var _textura_avatar: TextureRect = null
 var _bolha_avatar: Button = null
+var _palco_meio: PanelContainer = null
+var _textura_meio: TextureRect = null
+var _painel_eixos: PanelContainer = null
+var _aba_eixos: String = "mover"          # "mover" | "rotacionar"
+var _linha_mover_box: HFlowContainer = null
+var _linha_rot_box: HFlowContainer = null
+var _btn_aba_mover: Button = null
+var _btn_aba_rot: Button = null
+var _avatar_sobre_overlay: bool = false
+var _cam_pitch_extra: float = 0.0
 var _arraste_card: bool = false
 var _pos_toque_card: Vector2 = Vector2.ZERO
 var _arraste_giro: bool = false
@@ -122,7 +132,10 @@ func aplicar(janela) -> void:
 	faixa_avatar = maxi(AVATAR_MIN, int(tela.y * fracao_avatar))
 	_esconder_o_que_e_de_pc()
 	_montar_gaveta()
+	_montar_palco_meio()
 	_montar_card_flutuante()
+	_montar_painel_eixos_vrm()
+	_injetar_botoes_vrm_telas()
 	_posicionar_janela()
 	_configurar_toque_3d.call_deferred()
 	_enquadrar_avatar.call_deferred()
@@ -160,12 +173,12 @@ func _ao_tamanho_mudou() -> void:
 func alternar_modo_layout() -> void:
 	match modo_layout:
 		"flutuante":
+			modo_layout = "meio"
+		"meio":
 			modo_layout = "corpo_todo"
 		"corpo_todo":
 			modo_layout = "chat"
 		"chat":
-			modo_layout = "topo"
-		"topo":
 			modo_layout = "flutuante"
 		_:
 			modo_layout = "flutuante"
@@ -189,17 +202,20 @@ func _atualizar_botoes_modo() -> void:
 	if _btn_modo_ref != null and is_instance_valid(_btn_modo_ref):
 		match modo_layout:
 			"flutuante":
-				_btn_modo_ref.text = "📱 Flutuante"
-				_btn_modo_ref.tooltip_text = "Modo: Janela Flutuante Móvel (mova com o dedo). Toque para alternar."
+				_btn_modo_ref.text = "📱 Janelinha"
+				_btn_modo_ref.tooltip_text = "Modo: Janelinha Flutuante. Toque para ir ao Modo Meio (estilo YouTube)."
+			"meio":
+				_btn_modo_ref.text = "🎬 Meio"
+				_btn_modo_ref.tooltip_text = "Modo: Meio (palco fixo estilo YouTube + chat embaixo). Toque para Corpo Cheio."
 			"corpo_todo":
-				_btn_modo_ref.text = "🧍 Corpo Cheio"
-				_btn_modo_ref.tooltip_text = "Modo: Corpo Cheio 3D (dos pés à cabeça). Toque para alternar."
+				_btn_modo_ref.text = "🧍 Corpo"
+				_btn_modo_ref.tooltip_text = "Modo: Corpo Cheio 3D (dos pés à cabeça). Toque para Só Chat."
 			"chat":
 				_btn_modo_ref.text = "💬 Só Chat"
-				_btn_modo_ref.tooltip_text = "Modo: 100% Chat (estilo Claude / ChatGPT). Toque para alternar."
+				_btn_modo_ref.tooltip_text = "Modo: 100% Chat. Toque para voltar à Janelinha."
 			"topo":
-				_btn_modo_ref.text = "🔲 No Topo"
-				_btn_modo_ref.tooltip_text = "Modo: Fixado no Topo. Toque para alternar."
+				_btn_modo_ref.text = "🎬 Meio"
+				_btn_modo_ref.tooltip_text = "Modo: Meio no Topo."
 
 func _posicionar_janela() -> void:
 	if ui == null or not is_instance_valid(ui):
@@ -218,6 +234,13 @@ func _posicionar_janela() -> void:
 		var mc_inp: MarginContainer = inp.get_parent().get_parent()
 		mc_inp.add_theme_constant_override("margin_bottom", 8 + (_margem_baixo() if teclado == 0 else 4))
 	
+	if _palco_meio != null and is_instance_valid(_palco_meio):
+		var mostrar_meio := (modo_layout == "meio")
+		_palco_meio.visible = mostrar_meio
+		if mostrar_meio:
+			var alt_palco := mini(140, int(tela.y * 0.22)) if teclado > 0 else clampi(int(tela.y * 0.30), 190, 260)
+			_palco_meio.custom_minimum_size.y = alt_palco
+	
 	match modo_layout:
 		"flutuante":
 			ui.position = Vector2i(0, 0)
@@ -228,6 +251,15 @@ func _posicionar_janela() -> void:
 				_card_movel.visible = true
 			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
 				_bolha_avatar.visible = false
+		"meio":
+			ui.position = Vector2i(0, 0)
+			ui.size = Vector2i(tela.x, maxi(200, tela.y - teclado))
+			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+				corpo.definir_render_fundo_celular(false, true)
+			if _card_movel != null and is_instance_valid(_card_movel):
+				_card_movel.visible = _avatar_sobre_overlay
+			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
+				_bolha_avatar.visible = false
 		"corpo_todo":
 			var alt_chat = mini(250, int(tela.y * 0.38))
 			var base = tela.y - teclado
@@ -236,18 +268,18 @@ func _posicionar_janela() -> void:
 			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
 				corpo.definir_render_fundo_celular(true, false)
 			if _card_movel != null and is_instance_valid(_card_movel):
-				_card_movel.visible = false
+				_card_movel.visible = _avatar_sobre_overlay
 			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
 				_bolha_avatar.visible = false
 		"chat":
 			ui.position = Vector2i(0, 0)
 			ui.size = Vector2i(tela.x, maxi(200, tela.y - teclado))
 			if corpo != null and corpo.has_method("definir_render_fundo_celular"):
-				corpo.definir_render_fundo_celular(false, false)
+				corpo.definir_render_fundo_celular(false, _avatar_sobre_overlay)
 			if _card_movel != null and is_instance_valid(_card_movel):
-				_card_movel.visible = false
+				_card_movel.visible = _avatar_sobre_overlay
 			if _bolha_avatar != null and is_instance_valid(_bolha_avatar):
-				_bolha_avatar.visible = true
+				_bolha_avatar.visible = not _avatar_sobre_overlay
 		"topo":
 			var alt_topo = int(tela.y * 0.34) if teclado == 0 else mini(int(tela.y * 0.34), FAIXA_COM_TECLADO)
 			var base_t = tela.y - teclado
@@ -293,10 +325,24 @@ func _esconder_o_que_e_de_pc() -> void:
 		titulo.clip_text = true
 		titulo.add_theme_font_size_override("font_size", 16)
 		
-		# Botão seletor de modo do avatar (Flutuante Móvel / Corpo Cheio / Só Chat / No Topo)
+		# Botão rápido de Ajuste de Eixos / Rotação do VRM
+		var btn_eixos_topo := Button.new()
+		btn_eixos_topo.text = "✥"
+		btn_eixos_topo.tooltip_text = "Mover Eixos ou Rotacionar o VRM"
+		btn_eixos_topo.focus_mode = Control.FOCUS_NONE
+		btn_eixos_topo.custom_minimum_size = Vector2(34, 34)
+		btn_eixos_topo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		btn_eixos_topo.add_theme_font_size_override("font_size", 13)
+		_estilizar_botao_topo(btn_eixos_topo)
+		btn_eixos_topo.pressed.connect(func():
+			_tocar_ux("click")
+			alternar_painel_eixos(false))
+		titulo.get_parent().add_child(btn_eixos_topo)
+
+		# Botão seletor de modo do avatar (Janelinha / Meio estilo YouTube / Corpo Cheio / Só Chat)
 		var btn_modo := Button.new()
-		btn_modo.text = "📱 Flutuante"
-		btn_modo.tooltip_text = "Alternar modo: Flutuante Móvel -> Corpo Cheio -> Só Chat -> No Topo"
+		btn_modo.text = "📱 Janelinha"
+		btn_modo.tooltip_text = "Alternar modo: Janelinha -> Meio (estilo YouTube) -> Corpo Cheio -> Só Chat"
 		btn_modo.focus_mode = Control.FOCUS_NONE
 		btn_modo.custom_minimum_size = Vector2(96, 34)
 		btn_modo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -307,7 +353,7 @@ func _esconder_o_que_e_de_pc() -> void:
 		titulo.get_parent().add_child(btn_modo)
 		
 		for c in titulo.get_parent().get_children():
-			if c.get_class() == "Control" and c != titulo and c != _menu_btn and c != btn_modo and c != ui.get("status_dot"):
+			if c.get_class() == "Control" and c != titulo and c != _menu_btn and c != btn_modo and c != btn_eixos_topo and c != ui.get("status_dot"):
 				c.visible = false
 	_montar_faixa_de_atividade()
 
@@ -467,7 +513,7 @@ func preparar_cartao(card: Control) -> void:
 		return
 	if card == ui.get("settings_card"):
 		_montar_navegacao_configuracoes()
-	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card")
+	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card") or card == ui.get("programacao_card")
 	var dialogo: bool = card == ui.get("approval_card") or card == ui.get("onboarding_card")
 	if not cheia and not dialogo:
 		return                                   # ex.: o cartão de "carregando avatar" tem tamanho próprio: não mexe
@@ -649,7 +695,7 @@ func _icone_seta(para_esquerda: bool, cor: Color) -> Texture2D:
 # - Grade (GridContainer) com mais de 2 colunas: passa a 2 (ex.: os 10 temas do Estúdio, 5 por linha, viram 2 por linha).
 # - Linha (HBoxContainer) cujos componentes não cabem juntos: eles passam a quebrar para a linha de baixo. A linha
 #   ORIGINAL continua no lugar (só ganha um filho, o "fluxo"), então qualquer código que a esconda/mostre segue valendo.
-const CARTOES := ["settings_card", "memories_card", "projetos_card", "approval_card", "onboarding_card"]
+const CARTOES := ["settings_card", "memories_card", "projetos_card", "programacao_card", "approval_card", "onboarding_card"]
 const MARGEM_DO_CARTAO := 56      # margens internas do cartão + barra de rolagem (px)
 
 func _largura_util() -> float:
@@ -760,12 +806,12 @@ func _enquadrar_avatar() -> void:
 	
 	if modo_layout == "corpo_todo":
 		# Modo Corpo Cheio: recua e abaixa para enquadrar dos pés à cabeça com amplitude!
-		cam.global_position = Vector3(_cam_pos_base.x, 0.58, _cam_pos_base.z + 1.65)
+		cam.global_position = Vector3(_cam_pos_base.x, 0.58 + _cam_pitch_extra, _cam_pos_base.z + 1.65)
 		return
 	
-	if modo_layout == "flutuante":
-		# Janela Móvel: foca perfeitamente no rosto e busto com detalhes nítidos
-		cam.global_position = Vector3(_cam_pos_base.x, 1.05, _cam_pos_base.z + 0.35)
+	if modo_layout == "flutuante" or modo_layout == "meio":
+		# Janelinha & Modo Meio (estilo YouTube): enquadra cabeça, tronco e os DOIS braços com folga!
+		cam.global_position = Vector3(_cam_pos_base.x, 0.96 + _cam_pitch_extra, _cam_pos_base.z + 0.52)
 		return
 	
 	# Modo Busto / Faixa no Topo
@@ -832,6 +878,9 @@ func _ligar_voltar() -> void:
 # Voltar fecha UMA coisa por vez: gaveta -> (seção -> lista) -> tela. A aprovação de ação NÃO fecha com "voltar":
 # negar ou aprovar tem de ser uma escolha explícita. Sem nada aberto, não faz nada (o app não fecha).
 func voltar() -> void:
+	if _painel_eixos != null and _painel_eixos.visible:
+		_fechar_painel_eixos()
+		return
 	if gaveta != null and gaveta.visible:
 		fechar_gaveta()
 		return
@@ -844,7 +893,7 @@ func voltar() -> void:
 		else:
 			_fechar_tela(ui.settings_overlay)
 		return
-	for nome in ["memories_overlay", "projetos_overlay"]:
+	for nome in ["memories_overlay", "projetos_overlay", "programacao_overlay"]:
 		var ov = ui.get(nome)
 		if ov != null and ov.visible:
 			_fechar_tela(ov)
@@ -873,75 +922,363 @@ func _montar_linha_modelo_de_voz() -> void:
 		return
 	var conteudo = pagina.find_child("content", true, false)
 	if not (conteudo is VBoxContainer):
-		push_warning("[Zenith/Celular] Página de Voz sem a coluna 'content'; a linha do modelo de fala não foi criada.")
 		return
 	var titulo := Label.new()
-	titulo.text = "Entender a fala (sem internet)"
-	titulo.add_theme_color_override("font_color", Color(0.96, 0.64, 0.34))
+	titulo.text = "Ditado por Voz ao Vivo (estilo Pesquisa Google)"
+	titulo.add_theme_color_override("font_color", Color(0.28, 0.90, 0.65))
 	titulo.add_theme_font_size_override("font_size", 13)
 	_modelo_estado = Label.new()
 	_modelo_estado.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_modelo_estado.add_theme_font_size_override("font_size", 12)
-	_modelo_barra = ProgressBar.new()
-	_modelo_barra.custom_minimum_size = Vector2(0, 14)
-	_modelo_barra.visible = false
-	_modelo_botao = Button.new()
-	_modelo_botao.custom_minimum_size = Vector2(0, 48)
-	_modelo_botao.focus_mode = Control.FOCUS_NONE
-	_modelo_botao.text = "Baixar modelo de português (~50 MB)"
-	_modelo_botao.pressed.connect(_pedir_download_do_modelo)
-	for c in [titulo, _modelo_estado, _modelo_barra, _modelo_botao]:
-		conteudo.add_child(c)
-	_ponte = ui.get_tree().root.find_child("PonteAndroid", true, false)
-	if _ponte != null:
-		_ponte.modelo_evento.connect(_ao_evento_do_modelo)
-		_ponte.resposta_local.connect(_ao_resposta_local)
-		_ponte.chamar_local("modelo.estado")
-		_mostrar_modelo("Verificando se o modelo já está neste aparelho...", false, false)
-	else:
-		_mostrar_modelo("O modelo de fala só se instala no celular. Sem ele, o Zenith fala mas não entende o que você diz.", false, false)
-		_modelo_botao.disabled = true
-	for a in OS.get_cmdline_user_args():
-		if a.begins_with("--visual-modelo="):                    # teste: mostra a barra a N%
-			_ao_evento_do_modelo("modelo.progresso", {"fase": "baixando", "pct": int(a.get_slice("=", 1))})
-			ui.get_tree().create_timer(1.5).timeout.connect(func(): pagina.scroll_vertical = 100000)
+	_modelo_estado.text = "✓ Ativo automaticamente! Toque no ícone 🎙 ao lado do chat e fale normalmente: as palavras vão aparecendo escritas na caixa de texto enquanto você fala e são enviadas quando você faz uma breve pausa (usa sua chave gratuita do Gemini ou Groq)."
+	conteudo.add_child(titulo)
+	conteudo.add_child(_modelo_estado)
 
-func _mostrar_modelo(texto: String, barra: bool, botao: bool) -> void:
-	_modelo_estado.text = texto
-	_modelo_barra.visible = barra
-	_modelo_botao.visible = botao
-
-func _pedir_download_do_modelo() -> void:
-	if _ponte == null:
+# ═══════════════════════ MODO MEIO (ESTILO YOUTUBE) ═══════════════════════
+func _montar_palco_meio() -> void:
+	if ui == null or (_palco_meio != null and is_instance_valid(_palco_meio)):
 		return
-	_mostrar_modelo("Começando o download...", true, false)
-	_modelo_barra.value = 0
-	_ponte.chamar_local("modelo.baixar")
+	var chat_sc = ui.get("chat_scroll")
+	if not (chat_sc is Control) or chat_sc.get_parent() == null:
+		return
+	var area_chat: Control = chat_sc.get_parent()
+	var main_col: Node = area_chat.get_parent()
+	if main_col == null:
+		return
 
-func _ao_resposta_local(id: String, dado) -> void:
-	if id == "ui:modelo.estado" and dado is Dictionary:
-		if dado.get("instalado", false):
-			_mostrar_modelo("Instalado. O Zenith entende o que você diz, sem internet.", false, false)
-		elif dado.get("baixando", false):
-			_mostrar_modelo("Baixando...", true, false)
-		else:
-			_mostrar_modelo("Ainda não instalado. Sem o modelo o Zenith fala, mas não entende o que você diz.", false, true)
-	elif id == "ui:modelo.baixar" and dado is Dictionary and not dado.get("ok", false):
-		_mostrar_modelo(str(dado.get("erro", "Não consegui começar o download.")), false, true)
+	var palco := PanelContainer.new()
+	palco.name = "PalcoMeioYouTube"
+	palco.custom_minimum_size = Vector2(0, 210)
+	palco.visible = (modo_layout == "meio")
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.045, 0.052, 0.072, 1.0)
+	sb.border_color = Color(0.20, 0.34, 0.42, 0.65)
+	sb.border_width_bottom = 1
+	palco.add_theme_stylebox_override("panel", sb)
 
-func _ao_evento_do_modelo(nome: String, dados: Dictionary) -> void:
-	match nome:
-		"modelo.progresso":
-			var pct: int = int(dados.get("pct", -1))
-			var instalando: bool = str(dados.get("fase", "")) == "instalando"
-			_modelo_barra.visible = true
-			_modelo_botao.visible = false
-			_modelo_barra.value = 100 if (instalando or pct < 0) else pct
-			_modelo_estado.text = "Instalando..." if instalando else ("Baixando... %d%%" % pct if pct >= 0 else "Baixando...")
-		"modelo.pronto":
-			_mostrar_modelo("Instalado. O Zenith entende o que você diz, sem internet.", false, false)
-		"modelo.erro":
-			_mostrar_modelo(str(dados.get("erro", "Não consegui baixar o modelo.")), false, true)
+	var camada := Control.new()
+	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	palco.add_child(camada)
+
+	var tex_meio := TextureRect.new()
+	tex_meio.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tex_meio.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex_meio.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tex_meio.mouse_filter = Control.MOUSE_FILTER_STOP
+	tex_meio.gui_input.connect(_ao_gui_input_giro)
+	var corpo = ui.get_parent()
+	if corpo != null and corpo.has_method("obter_textura_avatar"):
+		tex_meio.texture = corpo.obter_textura_avatar()
+	camada.add_child(tex_meio)
+	_textura_meio = tex_meio
+
+	# Barra discreta no canto superior direito do palco estilo YouTube
+	var barra_canto := HBoxContainer.new()
+	barra_canto.add_theme_constant_override("separation", 6)
+	barra_canto.anchor_left = 1.0
+	barra_canto.anchor_right = 1.0
+	barra_canto.offset_left = -168.0
+	barra_canto.offset_right = -8.0
+	barra_canto.offset_top = 8.0
+	barra_canto.offset_bottom = 36.0
+	barra_canto.alignment = BoxContainer.ALIGNMENT_END
+	camada.add_child(barra_canto)
+
+	var btn_aj := Button.new()
+	btn_aj.text = "✥ Eixos"
+	btn_aj.focus_mode = Control.FOCUS_NONE
+	btn_aj.custom_minimum_size = Vector2(68, 26)
+	btn_aj.add_theme_font_size_override("font_size", 11)
+	_estilizar_botao_topo(btn_aj)
+	btn_aj.pressed.connect(func():
+		_tocar_ux("click")
+		alternar_painel_eixos(false))
+	barra_canto.add_child(btn_aj)
+
+	var btn_pip := Button.new()
+	btn_pip.text = "⤢ Janela"
+	btn_pip.focus_mode = Control.FOCUS_NONE
+	btn_pip.custom_minimum_size = Vector2(74, 26)
+	btn_pip.add_theme_font_size_override("font_size", 11)
+	_estilizar_botao_topo(btn_pip)
+	btn_pip.pressed.connect(func():
+		_tocar_ux("click")
+		modo_layout = "flutuante"
+		_atualizar_botoes_modo()
+		_posicionar_janela()
+		_enquadrar_avatar())
+	barra_canto.add_child(btn_pip)
+
+	main_col.add_child(palco)
+	main_col.move_child(palco, area_chat.get_index())
+	_palco_meio = palco
+
+# ═══════════════════════ CONTROLE FÁCIL DE EIXOS & ROTAÇÃO DO VRM ═══════════════════════
+func _montar_painel_eixos_vrm() -> void:
+	var raiz: Control = ui.get("_raiz_ui")
+	if raiz == null or (_painel_eixos != null and is_instance_valid(_painel_eixos)):
+		return
+
+	var painel := PanelContainer.new()
+	painel.name = "PainelEixosVRM"
+	painel.visible = false
+	painel.z_index = 70
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.07, 0.09, 0.13, 0.96)
+	sb.border_color = Color(0.24, 0.78, 0.58, 0.85)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(14)
+	sb.shadow_color = Color(0, 0, 0, 0.50)
+	sb.shadow_size = 12
+	painel.add_theme_stylebox_override("panel", sb)
+
+	var m := MarginContainer.new()
+	for lado in ["left", "right", "top", "bottom"]:
+		m.add_theme_constant_override("margin_" + lado, 10)
+	painel.add_child(m)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	m.add_child(col)
+
+	# 1. Abas de modo: [ ✥ Mover Eixos ] | [ ↻ Rotacionar ] | [ ✕ ]
+	var topo := HBoxContainer.new()
+	topo.add_theme_constant_override("separation", 6)
+	col.add_child(topo)
+
+	_btn_aba_mover = Button.new()
+	_btn_aba_mover.text = "✥ Mover Eixos"
+	_btn_aba_mover.focus_mode = Control.FOCUS_NONE
+	_btn_aba_mover.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_aba_mover.custom_minimum_size.y = 34
+	_btn_aba_mover.add_theme_font_size_override("font_size", 12)
+	_btn_aba_mover.pressed.connect(func():
+		_tocar_ux("click")
+		_selecionar_aba_eixos("mover"))
+	topo.add_child(_btn_aba_mover)
+
+	_btn_aba_rot = Button.new()
+	_btn_aba_rot.text = "↻ Rotacionar"
+	_btn_aba_rot.focus_mode = Control.FOCUS_NONE
+	_btn_aba_rot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_aba_rot.custom_minimum_size.y = 34
+	_btn_aba_rot.add_theme_font_size_override("font_size", 12)
+	_btn_aba_rot.pressed.connect(func():
+		_tocar_ux("click")
+		_selecionar_aba_eixos("rotacionar"))
+	topo.add_child(_btn_aba_rot)
+
+	var btn_fechar := Button.new()
+	btn_fechar.text = "✕"
+	btn_fechar.focus_mode = Control.FOCUS_NONE
+	btn_fechar.custom_minimum_size = Vector2(34, 34)
+	_estilizar_botao_topo(btn_fechar)
+	btn_fechar.pressed.connect(func():
+		_tocar_ux("click")
+		_fechar_painel_eixos())
+	topo.add_child(btn_fechar)
+
+	# 2. Botões do modo MOVER EIXOS (X, Y, Zoom, Centralizar)
+	_linha_mover_box = HFlowContainer.new()
+	_linha_mover_box.add_theme_constant_override("h_separation", 6)
+	_linha_mover_box.add_theme_constant_override("v_separation", 6)
+	_linha_mover_box.alignment = FlowContainer.ALIGNMENT_CENTER
+	col.add_child(_linha_mover_box)
+
+	var botoes_mover := [
+		["◀ Esq", func(): _ajustar_eixo_vrm(Vector3(-0.05, 0.0, 0.0), 0.0)],
+		["Dir ▶", func(): _ajustar_eixo_vrm(Vector3(0.05, 0.0, 0.0), 0.0)],
+		["▲ Subir", func(): _ajustar_eixo_vrm(Vector3(0.0, 0.05, 0.0), 0.0)],
+		["▼ Descer", func(): _ajustar_eixo_vrm(Vector3(0.0, -0.05, 0.0), 0.0)],
+		["＋ Zoom", func(): _ajustar_eixo_vrm(Vector3.ZERO, 0.08)],
+		["－ Longe", func(): _ajustar_eixo_vrm(Vector3.ZERO, -0.08)],
+		["⌖ Centro", func(): _resetar_eixos_vrm()]
+	]
+	for item in botoes_mover:
+		var b := Button.new()
+		b.text = str(item[0])
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(76, 36)
+		b.add_theme_font_size_override("font_size", 12)
+		_estilizar_botao_topo(b)
+		var cb: Callable = item[1]
+		b.pressed.connect(func():
+			_tocar_ux("click")
+			cb.call())
+		_linha_mover_box.add_child(b)
+
+	# 3. Botões do modo ROTACIONAR (Girar Esq/Dir, Altura Câmera, Frente)
+	_linha_rot_box = HFlowContainer.new()
+	_linha_rot_box.add_theme_constant_override("h_separation", 6)
+	_linha_rot_box.add_theme_constant_override("v_separation", 6)
+	_linha_rot_box.alignment = FlowContainer.ALIGNMENT_CENTER
+	_linha_rot_box.visible = false
+	col.add_child(_linha_rot_box)
+
+	var botoes_rot := [
+		["↶ Girar Esq", func(): _girar_avatar(-0.35)],
+		["↷ Girar Dir", func(): _girar_avatar(0.35)],
+		["▲ Câmera", func():
+			_cam_pitch_extra = clampf(_cam_pitch_extra + 0.06, -0.45, 0.45)
+			_enquadrar_avatar()],
+		["▼ Câmera", func():
+			_cam_pitch_extra = clampf(_cam_pitch_extra - 0.06, -0.45, 0.45)
+			_enquadrar_avatar()],
+		["👤 Frente", func():
+			_cam_pitch_extra = 0.0
+			_resetar_giro_avatar()
+			_enquadrar_avatar()]
+	]
+	for item in botoes_rot:
+		var b := Button.new()
+		b.text = str(item[0])
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(88, 36)
+		b.add_theme_font_size_override("font_size", 12)
+		_estilizar_botao_topo(b)
+		var cb: Callable = item[1]
+		b.pressed.connect(func():
+			_tocar_ux("click")
+			cb.call())
+		_linha_rot_box.add_child(b)
+
+	raiz.add_child(painel)
+	_painel_eixos = painel
+	_selecionar_aba_eixos("mover")
+
+func _selecionar_aba_eixos(modo: String) -> void:
+	_aba_eixos = modo
+	if _linha_mover_box != null:
+		_linha_mover_box.visible = (modo == "mover")
+	if _linha_rot_box != null:
+		_linha_rot_box.visible = (modo == "rotacionar")
+	for par in [[_btn_aba_mover, modo == "mover"], [_btn_aba_rot, modo == "rotacionar"]]:
+		var b: Button = par[0]
+		var ativo_b: bool = par[1]
+		if b == null:
+			continue
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.16, 0.56, 0.42, 0.95) if ativo_b else Color(0.13, 0.15, 0.20, 0.85)
+		sb.border_color = Color(0.32, 0.90, 0.68, 0.95) if ativo_b else Color(0.28, 0.32, 0.42, 0.65)
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(8)
+		b.add_theme_stylebox_override("normal", sb)
+		b.add_theme_stylebox_override("hover", sb)
+		b.add_theme_stylebox_override("pressed", sb)
+		b.add_theme_color_override("font_color", Color(0.97, 1.0, 0.98) if ativo_b else Color(0.80, 0.84, 0.90))
+
+func _posicionar_painel_eixos() -> void:
+	if _painel_eixos == null or not is_instance_valid(_painel_eixos):
+		return
+	var larg := clampf(float(tela.x) - 20.0, 260.0, 396.0)
+	_painel_eixos.custom_minimum_size.x = larg
+	_painel_eixos.size.x = larg
+	var alt := 136.0
+	var y_pos := maxf(64.0, float(tela.y) - alt - float(_margem_baixo()) - 72.0)
+	_painel_eixos.position = Vector2((float(tela.x) - larg) * 0.5, y_pos)
+
+func alternar_painel_eixos(elevar_sobre_tela: bool = false) -> void:
+	if _painel_eixos == null or not is_instance_valid(_painel_eixos):
+		return
+	if _painel_eixos.visible and (not elevar_sobre_tela or _avatar_sobre_overlay):
+		_fechar_painel_eixos()
+		return
+	if elevar_sobre_overlay_necessario() or elevar_sobre_tela:
+		_avatar_sobre_overlay = true
+		if _card_movel != null and is_instance_valid(_card_movel):
+			_card_movel.z_index = 60
+			_card_movel.visible = true
+		var corpo = ui.get_parent()
+		if corpo != null and corpo.has_method("definir_render_fundo_celular"):
+			corpo.definir_render_fundo_celular(modo_layout == "corpo_todo", true)
+	elif modo_layout == "chat":
+		modo_layout = "flutuante"
+		_atualizar_botoes_modo()
+		_posicionar_janela()
+		_enquadrar_avatar()
+	_posicionar_painel_eixos()
+	_painel_eixos.visible = true
+
+func elevar_sobre_overlay_necessario() -> bool:
+	for nome in ["projetos_overlay", "programacao_overlay"]:
+		var ov = ui.get(nome)
+		if ov is Control and ov.visible:
+			return true
+	return false
+
+func _fechar_painel_eixos() -> void:
+	if _painel_eixos != null and is_instance_valid(_painel_eixos):
+		_painel_eixos.visible = false
+	if _avatar_sobre_overlay:
+		_avatar_sobre_overlay = false
+		if _card_movel != null and is_instance_valid(_card_movel):
+			_card_movel.z_index = 0
+		_posicionar_janela()
+
+func _ajustar_eixo_vrm(delta_offset: Vector3, delta_escala: float) -> void:
+	if ui == null:
+		return
+	var corpo = ui.get_parent()
+	if corpo == null or not corpo.has_method("set_manual_vrm_adjust"):
+		return
+	var off_atual: Vector3 = corpo.get("_vrm_manual_offset") if corpo.get("_vrm_manual_offset") is Vector3 else Vector3.ZERO
+	var esc_atual: float = float(corpo.get("_vrm_manual_scale_mult")) if corpo.get("_vrm_manual_scale_mult") != null else 1.0
+	var novo_off := Vector3(
+		clampf(off_atual.x + delta_offset.x, -1.8, 1.8),
+		clampf(off_atual.y + delta_offset.y, -1.8, 1.8),
+		clampf(off_atual.z + delta_offset.z, -1.8, 1.8)
+	)
+	var nova_esc := clampf(esc_atual + delta_escala, 0.45, 2.60)
+	corpo.set_manual_vrm_adjust(novo_off, nova_esc, true)
+	if ui.has_method("_sync_adjust_fields"):
+		ui._sync_adjust_fields()
+
+func _resetar_eixos_vrm() -> void:
+	if ui == null:
+		return
+	var corpo = ui.get_parent()
+	if corpo != null and corpo.has_method("reset_manual_vrm_adjust"):
+		corpo.reset_manual_vrm_adjust()
+	_cam_pitch_extra = 0.0
+	_resetar_giro_avatar()
+	_enquadrar_avatar()
+	if ui.has_method("_sync_adjust_fields"):
+		ui._sync_adjust_fields()
+
+# Injeta o botão [👤 Avatar & Eixos] nos cabeçalhos da Biblioteca e da Programação!
+func _injetar_botoes_vrm_telas() -> void:
+	for info in [["projetos_overlay", "projetos_card"], ["programacao_overlay", "programacao_card"]]:
+		var ov = ui.get(info[0])
+		var cd = ui.get(info[1])
+		if not (ov is Control) or not (cd is Control):
+			continue
+		ov.visibility_changed.connect(func():
+			if not ov.visible and _avatar_sobre_overlay:
+				_fechar_painel_eixos())
+		var hdr: HBoxContainer = _achar_primeiro_hbox(cd)
+		if hdr != null:
+			var btn_vrm := Button.new()
+			btn_vrm.text = "👤 VRM / Eixos"
+			btn_vrm.tooltip_text = "Mostrar Zenith e mover eixos / rotacionar aqui dentro"
+			btn_vrm.focus_mode = Control.FOCUS_NONE
+			btn_vrm.custom_minimum_size = Vector2(104, 32)
+			btn_vrm.add_theme_font_size_override("font_size", 12)
+			_estilizar_botao_topo(btn_vrm)
+			btn_vrm.pressed.connect(func():
+				_tocar_ux("click")
+				alternar_painel_eixos(true))
+			hdr.add_child(btn_vrm)
+			if hdr.get_child_count() >= 2:
+				hdr.move_child(btn_vrm, hdr.get_child_count() - 2)
+
+func _achar_primeiro_hbox(raiz: Node) -> HBoxContainer:
+	for c in raiz.get_children():
+		if c is HBoxContainer:
+			return c
+		var achado := _achar_primeiro_hbox(c)
+		if achado != null:
+			return achado
+	return null
 
 # ═══════════════════════ JANELA FLUTUANTE MÓVEL & GIRO 3D ═══════════════════════
 func _dimensoes_janelinha() -> Vector2:
@@ -1014,6 +1351,19 @@ func _montar_card_flutuante() -> void:
 	alca.add_theme_color_override("font_color", Color(0.75, 0.84, 0.96))
 	alca.mouse_filter = Control.MOUSE_FILTER_PASS
 	topo_card.add_child(alca)
+	
+	# Botão abrir painel Mover Eixos / Rotacionar
+	var btn_eixos := Button.new()
+	btn_eixos.text = "✥"
+	btn_eixos.tooltip_text = "Mover Eixos ou Rotacionar"
+	btn_eixos.focus_mode = Control.FOCUS_NONE
+	btn_eixos.custom_minimum_size = Vector2(22, 20)
+	btn_eixos.add_theme_font_size_override("font_size", 10)
+	_estilizar_botao_topo(btn_eixos)
+	btn_eixos.pressed.connect(func():
+		_tocar_ux("click")
+		alternar_painel_eixos(_avatar_sobre_overlay))
+	topo_card.add_child(btn_eixos)
 	
 	# Botão alternar tamanho (P / M / G)
 	var btn_tam := Button.new()

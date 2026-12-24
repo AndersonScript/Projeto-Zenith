@@ -66,8 +66,12 @@ var _http_ai: HTTPRequest = null
 var _http_test: HTTPRequest = null
 var _http_search: HTTPRequest = null
 var _http_models: HTTPRequest = null
+var _http_img: HTTPRequest = null
+var _http_eq: HTTPRequest = null
+var _voz_ao_vivo: Node = null
 var _termo_busca_pendente: String = ""
 var _texto_usuario_pendente: String = ""
+var _anexos_pendentes: Array = []
 var _historico_mobile: Array = []
 var _audio_player_el: AudioStreamPlayer = null
 var _eleven_http: HTTPRequest = null
@@ -78,6 +82,11 @@ var _ai_respondendo: bool = false
 var _provedor_atual: String = "gemini"
 var _fila_testes: Array = []
 var _teste_atual: Dictionary = {}
+var _fila_imagens: Array = []
+var _img_atual: Dictionary = {}
+var _fila_equacoes: Array = []
+var _eq_atual: Dictionary = {}
+var _contador_eq: int = 0
 var _gemini_descobriu_modelos: bool = false
 
 func _ready():
@@ -86,7 +95,7 @@ func _ready():
 	
 	_http_ai = HTTPRequest.new()
 	_http_ai.name = "HttpAi"
-	_http_ai.timeout = 35.0
+	_http_ai.timeout = 40.0
 	add_child(_http_ai)
 	_http_ai.request_completed.connect(_ao_resposta_http_ai)
 	
@@ -108,6 +117,20 @@ func _ready():
 	add_child(_http_models)
 	_http_models.request_completed.connect(_ao_resposta_http_models)
 	
+	_http_img = HTTPRequest.new()
+	_http_img.name = "HttpImg"
+	_http_img.timeout = 38.0
+	_http_img.max_redirects = 8
+	add_child(_http_img)
+	_http_img.request_completed.connect(_ao_resposta_http_img)
+	
+	_http_eq = HTTPRequest.new()
+	_http_eq.name = "HttpEq"
+	_http_eq.timeout = 18.0
+	_http_eq.max_redirects = 6
+	add_child(_http_eq)
+	_http_eq.request_completed.connect(_ao_resposta_http_eq)
+	
 	_carregar_config_mobile()
 	_carregar_historico_mobile()
 	
@@ -118,6 +141,7 @@ func _ready():
 	else:
 		_try_connect()
 	_iniciar_ponte_android()
+	_iniciar_voz_ao_vivo()
 
 # Modo celular: só no Android (ou --layout-celular, para testar no PC). No PC normal o cérebro local NUNCA liga.
 func _modo_celular() -> bool:
@@ -413,23 +437,53 @@ func _emitir_chaves_locais() -> void:
 	}
 	emit_signal("chaves_estado", estado)
 
+func _prompt_sistema_mobile() -> String:
+	var nome_ia := str(_config_mobile.get("persona_name", "Zenith")).strip_edges()
+	if nome_ia.is_empty():
+		nome_ia = "Zenith"
+	var nome_usr := str(_config_mobile.get("user_name", "")).strip_edges()
+	var perso := str(_config_mobile.get("persona_description", "")).strip_edges()
+	var base := "Você é a " + nome_ia + ", assistente pessoal inteligente com avatar 3D VRM criada pelo Anderson."
+	if not nome_usr.is_empty():
+		base += " O nome da pessoa com quem você conversa é " + nome_usr + "."
+	if not perso.is_empty():
+		base += " Personalidade: " + perso + "."
+	base += "\nResponda sempre em português brasileiro de forma natural, prestativa e clara. Você tem TODAS estas capacidades ativas no celular:\n"
+	base += "1. CORPO 3D E MOVIMENTOS: Para executar um movimento pronto, inclua <corpo>movimento:NOME</corpo> (disponíveis: pulo, pulo_alto, pulo_duplo, mortal, mortal_frente, estrela, dancar, girar, careta, reverencia, aceno_grande, six_seven). Para criar QUALQUER movimento novo com os DOIS braços/corpo, inclua JSON válido em uma linha: <criar_movimento>{\"nome\":\"meu_mov\",\"duracao\":1.6,\"quadros\":[{\"t\":0.0},{\"t\":0.5,\"braco_dir\":-75,\"braco_esq\":-45,\"cotovelo_dir\":70,\"cotovelo_esq\":70},{\"t\":1.0,\"braco_dir\":-45,\"braco_esq\":-75,\"cotovelo_dir\":70,\"cotovelo_esq\":70},{\"t\":1.6}]}</criar_movimento><corpo>movimento:meu_mov</corpo> (eixos: corpo_x, corpo_y [-1.2 a 3.5], corpo_yaw, corpo_pitch, corpo_roll, cabeca_yaw, cabeca_pitch, cabeca_roll, braco_dir, braco_esq [-160=alto, 0=baixo], abrir_dir, abrir_esq, cotovelo_dir, cotovelo_esq [0 a 135]).\n"
+	base += "2. CRIAR IMAGENS DE VERDADE: NUNCA diga que não consegue gerar imagens! Sempre que pedirem para criar, gerar, fazer ou desenhar uma imagem/foto/arte, escreva uma breve legenda amigável em português e inclua obrigatoriamente a tag <gerar_imagem>detailed visual description in English, high quality digital art, sharp focus</gerar_imagem>. O aplicativo baixa e exibe a imagem real na tela!\n"
+	base += "3. PROGRAMAÇÃO COMPLETA: Você programa perfeitamente em GDScript, Python, JavaScript, HTML/CSS, C++, Arduino/ESP32, Java e SQL. Sempre entregue o código completo em blocos ```linguagem ... ```.\n"
+	base += "4. MATEMÁTICA E FÍSICA (ESTILO MATPLOTLIB): Para equações principais em destaque, coloque a fórmula LaTeX entre $$ ... $$ em uma linha própria (ex.: $$v = \\sqrt{2 \\cdot g \\cdot h}$$) — o app renderiza automaticamente como imagem gráfica nítida! No meio das frases, escreva unidades e expoentes limpos em Unicode (ex.: 9,8 m/s², 31,3 m/s, Δt, √, π) sem cifrões soltos."
+	return base
+
 func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 	if _ai_respondendo:
 		return
 	
 	var hora = Time.get_time_string_from_system().substr(0, 5)
-	_historico_mobile.append({"text": text, "sender": "user", "ts": hora})
+	var texto_hist := text if not text.strip_edges().is_empty() else "[Imagem/arquivo anexado]"
+	_historico_mobile.append({"text": texto_hist, "sender": "user", "ts": hora})
 	_salvar_historico_mobile()
+	_anexos_pendentes = anexos.duplicate()
 	
 	var t_lower = text.to_lower().strip_edges()
 	
-	# 1. Comandos de Movimento Acrobático e Expressões (Mortal / Pulo / Dança / Giro / Reverência / Careta / Aceno / Sorriso)
+	# Atalho direto para renderizar equação LaTeX (/latex ...)
+	if t_lower.begins_with("/latex "):
+		var expr_l := text.substr(7).strip_edges()
+		if not expr_l.is_empty():
+			_entregar_resposta_ia("Aqui está a fórmula matemática renderizada:\n$$" + expr_l + "$$")
+			return
+	
+	# 1. Comandos de Movimento Acrobático e Expressões
 	var mov_acionado = ""
 	var fala_movimento = ""
 	var gesto_acionado = ""
 	var emo_acionada = ""
 	
-	if "mortal de frente" in t_lower or "mortal pra frente" in t_lower or "frontflip" in t_lower:
+	if "six seven" in t_lower or "six-seven" in t_lower or "6 7" in t_lower or "6-7" in t_lower or "meia sete" in t_lower:
+		mov_acionado = "six_seven"
+		fala_movimento = "Fazendo o Six-Seven com os dois braços no ritmo! 🙌✨"
+	elif "mortal de frente" in t_lower or "mortal pra frente" in t_lower or "frontflip" in t_lower:
 		mov_acionado = "mortal_frente"
 		fala_movimento = "Olha o mortal de frente! 🤸‍♀️✨"
 	elif "mortal" in t_lower or "backflip" in t_lower or "somersault" in t_lower or "cambalhota" in t_lower:
@@ -474,7 +528,7 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 	elif "surpresa" in t_lower or "espanto" in t_lower:
 		emo_acionada = "surprised"
 		fala_movimento = "Uau! Fiquei muito surpresa! 😲"
-	elif t_lower in ["oi", "ola", "olá", "e aí", "e ai", "bom dia", "boa tarde", "boa noite"]:
+	elif t_lower in ["oi", "ola", "olá", "e aí", "e ai", "bom dia", "boa tarde", "boa noite"] and anexos.is_empty():
 		gesto_acionado = "acenar"
 		emo_acionada = "happy"
 		fala_movimento = "Olá Anderson! Que alegria ver você! 👋✨ Estou viva e pronta aqui no celular!"
@@ -502,19 +556,11 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 		_entregar_resposta_ia("Abrindo o link no seu navegador: " + text.strip_edges())
 		return
 	
-	# 2.5 Geração de imagem gratuita via Pollinations (funciona standalone no celular sem PC e sem chave!)
-	var prompt_img = ""
-	for prefixo_img in ["/imagem ", "gere uma imagem de ", "gere uma imagem ", "crie uma imagem de ", "crie uma imagem ", "desenhe ", "desenha "]:
-		if t_lower.begins_with(prefixo_img):
-			prompt_img = text.substr(prefixo_img.length()).strip_edges()
-			break
-	if prompt_img != "":
-		var url_img = "https://image.pollinations.ai/prompt/" + prompt_img.uri_encode() + "?width=1024&height=1024&nologo=true"
-		_entregar_resposta_ia("🎨 Aqui está a sua imagem gerada gratuitamente:
-
-[url=" + url_img + "]" + url_img + "[/url]
-
-*(Toque no link para visualizar e salvar em alta definição!)*")
+	# 2.5 Comando direto /imagem ou pedido explícito de imagem
+	var prompt_img_direto := _detectar_pedido_imagem_direto(text)
+	if t_lower.begins_with("/imagem ") and prompt_img_direto != "":
+		_enfileirar_geracao_imagem(prompt_img_direto, prompt_img_direto)
+		_entregar_resposta_ia("Criando sua imagem agora mesmo! Ela aparecerá logo abaixo em instantes.")
 		return
 
 	# 3. Chaves de IA
@@ -532,31 +578,38 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 				_provedor_atual = p
 				break
 	
-	if fala_movimento != "" and (chave_escolhida.is_empty() or t_lower.length() < 35):
+	if chave_escolhida.is_empty() and prompt_img_direto != "":
+		_enfileirar_geracao_imagem(prompt_img_direto, prompt_img_direto)
+		_entregar_resposta_ia("Criando sua imagem gratuitamente! Ela já vai aparecer aqui no chat.")
+		return
+	
+	if fala_movimento != "" and anexos.is_empty() and (chave_escolhida.is_empty() or t_lower.length() < 32):
 		_entregar_resposta_ia(fala_movimento)
 		return
 
 	if chave_escolhida.is_empty():
 		if t_lower in ["oi", "ola", "olá", "e aí", "e ai", "bom dia", "boa tarde", "boa noite"]:
-			_entregar_resposta_ia("Olá Anderson! Que alegria ver você! 👋✨ Estou viva e pronta aqui no seu celular! Pode me pedir pra pular, dançar, dar um mortal, fazer careta ou conversar!")
+			_entregar_resposta_ia("Olá Anderson! Que alegria ver você! 👋✨ Estou viva e pronta aqui no seu celular! Pode me pedir pra pular, dançar, dar um mortal, criar imagens ou conversar!")
 			return
 		call_deferred("_ao_resposta_sem_chave")
 		return
 	
 	_ai_respondendo = true
+	_ultimo_pedido_imagem_fallback = prompt_img_direto
 	emit_signal("akira_receive_action", "state_thinking")
 	
-	# 4. Detecção de Pesquisa Web
+	# 4. Detecção de Pesquisa Web (apenas quando não é pedido de imagem/código nem tem anexo)
 	var precisa_busca = false
 	var termo_busca = ""
-	for prefixo in ["pesquise sobre ", "pesquise ", "pesquisa sobre ", "pesquisa ", "procure na web ", "procure sobre ", "busca sobre ", "busca ", "/busca ", "/pesquisa "]:
-		if t_lower.begins_with(prefixo):
+	if anexos.is_empty() and prompt_img_direto == "":
+		for prefixo in ["pesquise sobre ", "pesquise ", "pesquisa sobre ", "pesquisa ", "procure na web ", "procure sobre ", "busca sobre ", "busca ", "/busca ", "/pesquisa "]:
+			if t_lower.begins_with(prefixo):
+				precisa_busca = true
+				termo_busca = text.substr(prefixo.length()).strip_edges()
+				break
+		if not precisa_busca and ("notícias de " in t_lower or "noticias de " in t_lower):
 			precisa_busca = true
-			termo_busca = text.substr(prefixo.length()).strip_edges()
-			break
-	if not precisa_busca and ("quem é " in t_lower or "o que é " in t_lower or "notícias de " in t_lower or "noticias de " in t_lower):
-		precisa_busca = true
-		termo_busca = text
+			termo_busca = text
 	
 	if precisa_busca and termo_busca != "" and _http_search != null:
 		_termo_busca_pendente = termo_busca
@@ -573,7 +626,29 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 	# Envio direto à IA
 	_id_cartao_busca = ""
 	emit_signal("atividade", "pensando", "💭", "Pensando na resposta...", true)
-	_despachar_ia(prov_escolhido, chave_escolhida, text)
+	var prompt_envio := text if not text.strip_edges().is_empty() else "Descreva e analise com atenção o arquivo/imagem anexado."
+	_despachar_ia(prov_escolhido, chave_escolhida, prompt_envio)
+
+var _ultimo_pedido_imagem_fallback: String = ""
+var _gerou_imagem_nesta_resposta: bool = false
+
+func _detectar_pedido_imagem_direto(texto: String) -> String:
+	var tl := texto.to_lower().strip_edges()
+	for pref in [
+		"/imagem ", "gere uma imagem de ", "gere uma imagem ", "gera uma imagem de ", "gera uma imagem ",
+		"crie uma imagem de ", "crie uma imagem ", "cria uma imagem de ", "cria uma imagem ",
+		"criar uma imagem de ", "criar uma imagem ", "faz uma imagem de ", "faz uma imagem ",
+		"faça uma imagem de ", "faça uma imagem ", "desenhe ", "desenha "
+	]:
+		if tl.begins_with(pref):
+			var resto := texto.strip_edges().substr(pref.length()).strip_edges()
+			if resto.to_lower() in ["por favor", "pfv", "pf", "aí", "ai", ""]:
+				return "futuristic emerald cybernetic assistant character digital illustration, vibrant studio lighting"
+			return resto
+	if ("cria uma imagem" in tl or "crie uma imagem" in tl or "gera uma imagem" in tl or "gere uma imagem" in tl or "faz uma imagem" in tl):
+		var limpo := tl.replace("por favor", "").replace("cria uma imagem", "").replace("crie uma imagem", "").replace("gera uma imagem", "").replace("gere uma imagem", "").replace("faz uma imagem", "").strip_edges()
+		return limpo if limpo.length() > 3 else "futuristic emerald cybernetic assistant character digital art, studio lighting"
+	return ""
 
 var _modelos_gemini: Array = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.0-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
 var _gemini_modelo_idx: int = 0
@@ -583,7 +658,7 @@ var _gemini_tentando: bool = false
 var _id_cartao_busca: String = ""
 var _detalhe_cartao_busca: String = ""
 
-func _ao_resposta_http_search(result: int, response_code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
+func _ao_resposta_http_search(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var contexto_web = ""
 	if result == HTTPRequest.RESULT_SUCCESS and response_code == 200:
 		var parsed = JSON.parse_string(body.get_string_from_utf8())
@@ -638,6 +713,40 @@ func _despachar_ia(prov: String, chave: String, prompt_final: String) -> void:
 			_gemini_descobriu_modelos = false
 			_enviar_gemini(chave, prompt_final)
 
+func _carregar_partes_anexos_gemini(anexos: Array) -> Array:
+	var partes_extra: Array = []
+	for p in anexos:
+		var cam := str(p)
+		if cam.is_empty():
+			continue
+		var f = FileAccess.open(cam, FileAccess.READ)
+		if f == null:
+			continue
+		var buf: PackedByteArray = f.get_buffer(mini(f.get_length(), 8 * 1024 * 1024))
+		f.close()
+		if buf.is_empty():
+			continue
+		var img := Image.new()
+		var eh_img := (img.load_jpg_from_buffer(buf) == OK or img.load_png_from_buffer(buf) == OK or img.load_webp_from_buffer(buf) == OK)
+		if not eh_img and FileAccess.file_exists(cam):
+			eh_img = (img.load(cam) == OK)
+		if eh_img and not img.is_empty():
+			if img.get_width() > 1024 or img.get_height() > 1024:
+				var esc := minf(1024.0 / float(img.get_width()), 1024.0 / float(img.get_height()))
+				img.resize(maxi(1, int(img.get_width() * esc)), maxi(1, int(img.get_height() * esc)), Image.INTERPOLATE_BILINEAR)
+			var jpg_bytes: PackedByteArray = img.save_jpg_to_buffer(0.84)
+			partes_extra.append({
+				"inline_data": {
+					"mime_type": "image/jpeg",
+					"data": Marshalls.raw_to_base64(jpg_bytes)
+				}
+			})
+		else:
+			var txt_anexo := buf.slice(0, mini(buf.size(), 12000)).get_string_from_utf8()
+			if not txt_anexo.strip_edges().is_empty():
+				partes_extra.append({"text": "\n[Conteúdo do arquivo anexado (" + cam.get_file().uri_decode() + ")]:\n" + txt_anexo})
+	return partes_extra
+
 func _enviar_gemini(chave: String, prompt_atual: String) -> void:
 	_gemini_chave_atual = chave
 	_gemini_prompt_atual = prompt_atual
@@ -647,31 +756,34 @@ func _enviar_gemini(chave: String, prompt_atual: String) -> void:
 	var headers = PackedStringArray(["Content-Type: application/json"])
 	
 	var contents = []
-	var inicio = maxi(0, _historico_mobile.size() - 7)
+	var inicio = maxi(0, _historico_mobile.size() - 8)
 	for i in range(inicio, _historico_mobile.size()):
 		var m = _historico_mobile[i]
 		var papel = "user" if m.get("sender", "") == "user" else "model"
+		var txt_m := prompt_atual if (i == _historico_mobile.size() - 1 and papel == "user") else str(m.get("text", ""))
+		var partes_msg: Array = [{"text": txt_m}]
+		if i == _historico_mobile.size() - 1 and papel == "user" and not _anexos_pendentes.is_empty():
+			partes_msg.append_array(_carregar_partes_anexos_gemini(_anexos_pendentes))
 		contents.append({
 			"role": papel,
-			"parts": [{"text": str(m.get("text", ""))}]
+			"parts": partes_msg
 		})
 	
 	var body = {
 		"system_instruction": {
-			"parts": [{
-				"text": "Você é a Zenith, assistente pessoal com avatar 3D VRM criada pelo Anderson. Responda em português brasileiro de forma amigável, prestativa e concisa. Você controla seu corpo 3D sem limitações! Para executar um movimento pronto, inclua na resposta: <corpo>movimento:NOME</corpo> (disponíveis: pulo, pulo_alto, pulo_duplo, mortal, mortal_frente, estrela, dancar, girar, careta, reverencia, aceno_grande). Para criar qualquer movimento novo ou acrobacia inédita quando pedirem, inclua: <criar_movimento>{\"nome\":\"meu_mov\",\"duracao\":1.5,\"quadros\":[{\"t\":0.0},{\"t\":0.5,\"corpo_y\":1.5,\"corpo_pitch\":180,\"braco_dir\":-150,\"braco_esq\":-150},{\"t\":1.5,\"corpo_y\":0.0,\"corpo_pitch\":360}]}</criar_movimento><corpo>movimento:meu_mov</corpo> (eixos: corpo_x, corpo_y [-1.5 a 4.5], corpo_z, corpo_yaw [-720 a 720], corpo_pitch [-720 a 720], corpo_roll [-360 a 360], cabeca_yaw, cabeca_pitch, cabeca_roll, tronco_pitch, tronco_roll, braco_dir, braco_esq, abrir_dir, abrir_esq, cotovelo_dir, cotovelo_esq, perna_dir, perna_esq, abrir_perna_dir, abrir_perna_esq, joelho_dir, joelho_esq)."
-			}]
+			"parts": [{"text": _prompt_sistema_mobile()}]
 		},
 		"contents": contents,
 		"generationConfig": {
 			"temperature": 0.7,
-			"maxOutputTokens": 600
+			"maxOutputTokens": 2048
 		}
 	}
 	
 	var err = _http_ai.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 	if err != OK:
 		_ai_respondendo = false
+		_anexos_pendentes.clear()
 		_entregar_resposta_ia("⚠ Erro ao iniciar conexão com o Gemini (código %d). Verifique o Wi-Fi ou dados móveis." % err)
 
 func _enviar_claude_direto(chave: String, prompt_atual: String) -> void:
@@ -683,15 +795,16 @@ func _enviar_claude_direto(chave: String, prompt_atual: String) -> void:
 		"anthropic-version: 2023-06-01"
 	])
 	var msgs = []
-	var inicio = maxi(0, _historico_mobile.size() - 7)
+	var inicio = maxi(0, _historico_mobile.size() - 8)
 	for i in range(inicio, _historico_mobile.size()):
 		var m = _historico_mobile[i]
 		var papel = "user" if m.get("sender", "") == "user" else "assistant"
-		msgs.append({"role": papel, "content": str(m.get("text", ""))})
+		var txt_m := prompt_atual if (i == _historico_mobile.size() - 1 and papel == "user") else str(m.get("text", ""))
+		msgs.append({"role": papel, "content": txt_m})
 	var body = {
 		"model": "claude-3-5-haiku-20241022",
-		"max_tokens": 600,
-		"system": "Você é a Zenith, assistente pessoal com avatar 3D VRM criada pelo Anderson. Responda em português brasileiro de forma amigável, prestativa e concisa. Você controla seu corpo 3D sem limitações! Para executar um movimento pronto, inclua na resposta: <corpo>movimento:NOME</corpo> (disponíveis: pulo, pulo_alto, pulo_duplo, mortal, mortal_frente, estrela, dancar, girar, careta, reverencia, aceno_grande). Para criar qualquer movimento novo, inclua: <criar_movimento>...</criar_movimento><corpo>movimento:NOME</corpo>.",
+		"max_tokens": 2048,
+		"system": _prompt_sistema_mobile(),
 		"messages": msgs
 	}
 	var err = _http_ai.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
@@ -707,19 +820,20 @@ func _enviar_openai_compativel(url: String, chave: String, modelo: String, promp
 	])
 	
 	var msgs = [
-		{"role": "system", "content": "Você é a Zenith, assistente pessoal com avatar 3D VRM criada pelo Anderson. Responda em português brasileiro de forma amigável, prestativa e concisa. Você controla seu corpo 3D sem limitações! Para executar um movimento pronto, inclua na resposta: <corpo>movimento:NOME</corpo> (disponíveis: pulo, pulo_alto, pulo_duplo, mortal, mortal_frente, estrela, dancar, girar, careta, reverencia, aceno_grande). Para criar qualquer movimento novo ou acrobacia inédita quando pedirem, inclua: <criar_movimento>{\"nome\":\"meu_mov\",\"duracao\":1.5,\"quadros\":[{\"t\":0.0},{\"t\":0.5,\"corpo_y\":1.5,\"corpo_pitch\":180,\"braco_dir\":-150,\"braco_esq\":-150},{\"t\":1.5,\"corpo_y\":0.0,\"corpo_pitch\":360}]}</criar_movimento><corpo>movimento:meu_mov</corpo> (eixos: corpo_x, corpo_y [-1.5 a 4.5], corpo_z, corpo_yaw [-720 a 720], corpo_pitch [-720 a 720], corpo_roll [-360 a 360], cabeca_yaw, cabeca_pitch, cabeca_roll, tronco_pitch, tronco_roll, braco_dir, braco_esq, abrir_dir, abrir_esq, cotovelo_dir, cotovelo_esq, perna_dir, perna_esq, abrir_perna_dir, abrir_perna_esq, joelho_dir, joelho_esq)."}
+		{"role": "system", "content": _prompt_sistema_mobile()}
 	]
-	var inicio = maxi(0, _historico_mobile.size() - 7)
+	var inicio = maxi(0, _historico_mobile.size() - 8)
 	for i in range(inicio, _historico_mobile.size()):
 		var m = _historico_mobile[i]
 		var papel = "user" if m.get("sender", "") == "user" else "assistant"
-		msgs.append({"role": papel, "content": str(m.get("text", ""))})
+		var txt_m := prompt_atual if (i == _historico_mobile.size() - 1 and papel == "user") else str(m.get("text", ""))
+		msgs.append({"role": papel, "content": txt_m})
 	
 	var body = {
 		"model": modelo,
 		"messages": msgs,
 		"temperature": 0.7,
-		"max_tokens": 600
+		"max_tokens": 2048
 	}
 	
 	var err = _http_ai.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
@@ -727,9 +841,10 @@ func _enviar_openai_compativel(url: String, chave: String, modelo: String, promp
 		_ai_respondendo = false
 		_entregar_resposta_ia("⚠ Erro ao conectar com o serviço de IA (código %d)." % err)
 
-func _ao_resposta_http_ai(result: int, response_code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
+func _ao_resposta_http_ai(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	_ai_respondendo = false
 	if result != HTTPRequest.RESULT_SUCCESS:
+		_anexos_pendentes.clear()
 		_entregar_resposta_ia("⚠ Não consegui conectar com o servidor da IA. Verifique sua conexão com a internet.")
 		return
 	
@@ -761,6 +876,7 @@ func _ao_resposta_http_ai(result: int, response_code: int, headers: PackedString
 					_ai_respondendo = true
 					return
 		_gemini_tentando = false
+		_anexos_pendentes.clear()
 		
 		var msg_erro = "⚠ Erro na IA (código %d)." % response_code
 		if not raw_msg.is_empty():
@@ -773,6 +889,7 @@ func _ao_resposta_http_ai(result: int, response_code: int, headers: PackedString
 		return
 	
 	_gemini_tentando = false
+	_anexos_pendentes.clear()
 	
 	var resposta_final = ""
 	if parsed is Dictionary:
@@ -781,8 +898,10 @@ func _ao_resposta_http_ai(result: int, response_code: int, headers: PackedString
 			if cands.size() > 0:
 				var content = cands[0].get("content", {})
 				var parts = content.get("parts", [])
-				if parts.size() > 0:
-					resposta_final = str(parts[0].get("text", "")).strip_edges()
+				for pt in parts:
+					if pt is Dictionary and pt.has("text"):
+						resposta_final += str(pt.get("text", ""))
+				resposta_final = resposta_final.strip_edges()
 		elif parsed.has("choices"):
 			var chs = parsed.get("choices", [])
 			if chs.size() > 0:
@@ -804,7 +923,18 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	if _id_cartao_busca != "":
 		emit_signal("cartao_atividade", {"id": _id_cartao_busca, "tipo": "busca", "titulo": "Pesquisa feita", "estado": "ok", "detalhe": _detalhe_cartao_busca})
 		_id_cartao_busca = ""
+	_gerou_imagem_nesta_resposta = false
 	var resposta = _extrair_e_executar_tags_corpo(resposta_bruta)
+	if not _gerou_imagem_nesta_resposta and _ultimo_pedido_imagem_fallback != "":
+		var rl_chk := resposta.to_lower()
+		if "não consigo gerar" in rl_chk or "nao consigo gerar" in rl_chk or "não posso gerar" in rl_chk or "nao posso criar imagens" in rl_chk:
+			resposta = "Claro! Estou gerando essa imagem pra você agora mesmo:"
+		_enfileirar_geracao_imagem(_ultimo_pedido_imagem_fallback, _ultimo_pedido_imagem_fallback)
+	_ultimo_pedido_imagem_fallback = ""
+	
+	resposta = _processar_equacoes_display(resposta)
+	_salvar_blocos_codigo_mobile(resposta)
+	
 	if resposta.is_empty():
 		resposta = "Pronto! ✨"
 	var hora = Time.get_time_string_from_system().substr(0, 5)
@@ -814,6 +944,12 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	emit_signal("akira_chat_message", "ai", resposta)
 	if Engine.get_main_loop() and get_node_or_null("/root/ZenithUX") != null:
 		get_node("/root/ZenithUX").tocar("msg_in")
+	
+	# Inicia o download das equações logo após o balão de mensagem nascer no chat
+	if not _fila_equacoes.is_empty() and _eq_atual.is_empty():
+		call_deferred("_rodar_proxima_equacao")
+	if not _fila_imagens.is_empty() and _img_atual.is_empty():
+		call_deferred("_rodar_proxima_imagem")
 	
 	var r_lower = resposta.to_lower()
 	var emo_escolhida = "happy"
@@ -838,16 +974,26 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	
 	_falar_tts(resposta)
 	
-	var dur = clampf(float(resposta.length()) * 0.065, 2.0, 15.0)
+	var dur = clampf(float(resposta.length()) * 0.055, 2.0, 12.0)
 	get_tree().create_timer(dur).timeout.connect(func():
 		emit_signal("akira_receive_action", "state_idle")
-		emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false))
+		if _img_atual.is_empty():
+			emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false))
 
 
 func _extrair_e_executar_tags_corpo(texto: String) -> String:
 	var s = texto
+	var rx_img = RegEx.new()
+	rx_img.compile("(?is)<gerar_imagem>\\s*(.+?)\\s*</gerar_imagem>")
+	for m in rx_img.search_all(s):
+		var p_img := m.get_string(1).strip_edges()
+		if p_img != "":
+			_gerou_imagem_nesta_resposta = true
+			_enfileirar_geracao_imagem(p_img, p_img.left(48))
+	s = rx_img.sub(s, "", true)
+	
 	var rx_criar = RegEx.new()
-	rx_criar.compile("(?is)<criar_movimento>\\s*(\\{.*?\\})\\s*</criar_movimento>")
+	rx_criar.compile("(?is)<criar_movimento>\\s*(\\{[\\s\\S]*?\\})\\s*</criar_movimento>")
 	for m in rx_criar.search_all(s):
 		var js = JSON.parse_string(m.get_string(1))
 		if js is Dictionary and js.has("nome"):
@@ -872,6 +1018,130 @@ func _extrair_e_executar_tags_corpo(texto: String) -> String:
 			emit_signal("movimento", {"action": "movement_stop"})
 	s = rx_corpo.sub(s, "", true)
 	return s.strip_edges()
+
+# --- Geração Real de Imagens (baixa PNG/JPG e exibe inline via chat_image) ---
+func _enfileirar_geracao_imagem(prompt_busca: String, legenda: String) -> void:
+	_fila_imagens.append({"prompt": prompt_busca.strip_edges(), "legenda": legenda.strip_edges(), "tentativa": 0})
+	if _img_atual.is_empty() and _http_img != null:
+		call_deferred("_rodar_proxima_imagem")
+
+func _rodar_proxima_imagem() -> void:
+	if _fila_imagens.is_empty() or _http_img == null:
+		_img_atual = {}
+		return
+	_img_atual = _fila_imagens.pop_front()
+	var prm := str(_img_atual.get("prompt", "")).strip_edges()
+	var tent := int(_img_atual.get("tentativa", 0))
+	emit_signal("atividade", "gerando_img", "🎨", "Gerando imagem...", false)
+	var semente := str(randi() % 900000 + 100000)
+	var url_img := "https://image.pollinations.ai/prompt/" + prm.uri_encode() + "?width=768&height=768&nologo=true&seed=" + semente
+	if tent >= 1:
+		url_img = "https://image.pollinations.ai/prompt/" + prm.uri_encode() + "?width=512&height=512&nologo=true&model=turbo&seed=" + semente
+	var headers := PackedStringArray(["User-Agent: Mozilla/5.0 ZenithAssistant/1.29"])
+	if _http_img.request(url_img, headers) != OK:
+		_img_atual = {}
+		_rodar_proxima_imagem()
+
+func _ao_resposta_http_img(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if _img_atual.is_empty():
+		return
+	var leg := str(_img_atual.get("legenda", "Imagem gerada"))
+	var prm := str(_img_atual.get("prompt", ""))
+	var tent := int(_img_atual.get("tentativa", 0))
+	var img := Image.new()
+	var carregou := false
+	if result == HTTPRequest.RESULT_SUCCESS and response_code == 200 and body.size() > 512:
+		carregou = (img.load_jpg_from_buffer(body) == OK or img.load_png_from_buffer(body) == OK or img.load_webp_from_buffer(body) == OK)
+	if carregou and not img.is_empty():
+		var pasta := ProjectSettings.globalize_path("user://imagens_geradas")
+		DirAccess.make_dir_recursive_absolute(pasta)
+		var cam_png := pasta.path_join("zenith_arte_" + str(Time.get_unix_time_from_system()) + "_" + str(randi() % 1000) + ".png")
+		if img.save_png(cam_png) == OK:
+			emit_signal("chat_image", cam_png, leg)
+		emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false)
+		_img_atual = {}
+		_rodar_proxima_imagem()
+		return
+	if tent < 1:
+		_fila_imagens.push_front({"prompt": prm, "legenda": leg, "tentativa": tent + 1})
+	else:
+		emit_signal("akira_chat_message", "ai", "⚠ O servidor de imagens demorou para responder agora. Tente pedir novamente em alguns segundos!")
+		emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false)
+	_img_atual = {}
+	_rodar_proxima_imagem()
+
+# --- Renderização Gráfica de Equações Matemáticas (estilo matplotlib do PC) ---
+func _processar_equacoes_display(texto: String) -> String:
+	var s := texto
+	var rx_bloco := RegEx.new()
+	rx_bloco.compile("(?s)\\$\\$\\s*(.+?)\\s*\\$\\$|\\\\\\[\\s*(.+?)\\s*\\\\\\]")
+	var offset := 0
+	var resultado := ""
+	for m in rx_bloco.search_all(s):
+		var ini := m.get_start()
+		var fim := m.get_end()
+		resultado += s.substr(offset, ini - offset)
+		var expr := m.get_string(1) if m.get_string(1) != "" else m.get_string(2)
+		expr = expr.strip_edges()
+		if expr != "":
+			_contador_eq += 1
+			var n := _contador_eq
+			_fila_equacoes.append({"n": n, "latex": expr})
+			resultado += "\n[Equação %d ↓]\n" % n
+		offset = fim
+	resultado += s.substr(offset)
+	return resultado
+
+func _rodar_proxima_equacao() -> void:
+	if _fila_equacoes.is_empty() or _http_eq == null:
+		_eq_atual = {}
+		return
+	_eq_atual = _fila_equacoes.pop_front()
+	var expr := str(_eq_atual.get("latex", "")).strip_edges()
+	var url_eq := "https://latex.codecogs.com/png.image?%5Cdpi%7B220%7D%5Cfg%7Bf2ece1%7D" + expr.uri_encode()
+	var headers := PackedStringArray(["User-Agent: Mozilla/5.0 ZenithAssistant/1.29"])
+	if _http_eq.request(url_eq, headers) != OK:
+		_eq_atual = {}
+		_rodar_proxima_equacao()
+
+func _ao_resposta_http_eq(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if _eq_atual.is_empty():
+		return
+	var n := int(_eq_atual.get("n", 1))
+	if result == HTTPRequest.RESULT_SUCCESS and response_code == 200 and body.size() > 80:
+		var img := Image.new()
+		if img.load_png_from_buffer(body) == OK and not img.is_empty():
+			var pasta := ProjectSettings.globalize_path("user://equacoes")
+			DirAccess.make_dir_recursive_absolute(pasta)
+			var cam_eq := pasta.path_join("eq_%d_%d.png" % [n, Time.get_ticks_msec()])
+			if img.save_png(cam_eq) == OK:
+				emit_signal("chat_image", cam_eq, "Equação %d" % n)
+	_eq_atual = {}
+	_rodar_proxima_equacao()
+
+# --- Salva blocos de código gerados na Biblioteca local do celular ---
+func _salvar_blocos_codigo_mobile(texto: String) -> void:
+	var rx := RegEx.new()
+	rx.compile("```([a-zA-Z0-9_+\\-]*)\\n([\\s\\S]+?)```")
+	var achados := rx.search_all(texto)
+	if achados.is_empty():
+		return
+	var pasta := ProjectSettings.globalize_path("user://programas_criados")
+	DirAccess.make_dir_recursive_absolute(pasta)
+	var mapa_ext := {"python": "py", "py": "py", "gdscript": "gd", "gd": "gd", "javascript": "js", "js": "js", "html": "html", "css": "css", "java": "java", "cpp": "cpp", "c": "c", "arduino": "ino", "sql": "sql"}
+	var idx := 1
+	for m in achados:
+		var ling := m.get_string(1).to_lower().strip_edges()
+		var cod := m.get_string(2).strip_edges()
+		if cod.length() < 16:
+			continue
+		var ext: String = mapa_ext.get(ling, "txt")
+		var nome_arq := "codigo_" + (ling if ling != "" else "zenith") + "_" + str(Time.get_unix_time_from_system()) + ("_" + str(idx) if achados.size() > 1 else "") + "." + ext
+		var f = FileAccess.open(pasta.path_join(nome_arq), FileAccess.WRITE)
+		if f:
+			f.store_string(cod)
+			f.close()
+		idx += 1
 
 func _ao_resposta_sem_chave() -> void:
 	var msg = "Olá! Eu sou a Zenith! 🌟\n\nEstou rodando 100% no seu celular, sem precisar de computador! Para conversarmos, adicione sua chave de IA no menu lateral ⚙ > **Chaves de IA**.\n\nA chave do **Gemini (Google)** é gratuita e muito fácil de criar. É só colar lá e já podemos conversar!"
@@ -967,7 +1237,12 @@ func _limpar_texto_para_tts(texto: String) -> String:
 	var rx_code := RegEx.new()
 	rx_code.compile("```[\\s\\S]*?```|`[^`]+`")
 	s = rx_code.sub(s, "", true)
-	s = s.replace("**", "").replace("__", "").replace("##", "").replace("#", "")
+	var rx_math := RegEx.new()
+	rx_math.compile("\\$\\$[\\s\\S]*?\\$\\$|\\$([^$\\n]+)\\$")
+	s = rx_math.sub(s, "$1", true)
+	s = s.replace("\\,", " ").replace("\\cdot", " vezes ").replace("\\times", " vezes ").replace("\\sqrt", " raiz de ")
+	s = s.replace("m/s²", " metros por segundo ao quadrado").replace("m/s^2", " metros por segundo ao quadrado")
+	s = s.replace("**", "").replace("__", "").replace("##", "").replace("#", "").replace("\\", "")
 	var rx_tags := RegEx.new()
 	rx_tags.compile("[\\(\\[][^\\)\\]]*[\\)\\]]")
 	s = rx_tags.sub(s, "", true)
@@ -1288,19 +1563,89 @@ func request_conversations():
 		_emitir_conversas_mobile()
 
 func request_new_conversation():
-	send_to_brain({"action": "new_conversation"})
+	if is_connected_to_brain():
+		send_to_brain({"action": "new_conversation"})
+	elif _modo_celular():
+		_historico_mobile.clear()
+		var boas = "Nova conversa iniciada! Como posso te ajudar agora?"
+		var hora = Time.get_time_string_from_system().substr(0, 5)
+		_historico_mobile.append({"text": boas, "sender": "ai", "ts": hora})
+		_salvar_historico_mobile()
+		emit_signal("conversation_loaded", "celular_main", "Conversa do Celular", _historico_mobile)
 
 func request_load_conversation(id: String):
-	send_to_brain({"action": "load_conversation", "id": id})
+	if is_connected_to_brain():
+		send_to_brain({"action": "load_conversation", "id": id})
+	elif _modo_celular():
+		_carregar_historico_mobile()
+		emit_signal("conversation_loaded", "celular_main", "Conversa do Celular", _historico_mobile)
 
 func request_pin_conversation(id: String, pinned: bool):
-	send_to_brain({"action": "pin_conversation", "id": id, "pinned": pinned})
+	if is_connected_to_brain():
+		send_to_brain({"action": "pin_conversation", "id": id, "pinned": pinned})
 
 func request_rename_conversation(id: String, title: String):
-	send_to_brain({"action": "rename_conversation", "id": id, "title": title})
+	if is_connected_to_brain():
+		send_to_brain({"action": "rename_conversation", "id": id, "title": title})
+
+func _listar_arquivos_pasta_local(pasta_user: String, exts: Array) -> Array:
+	var itens: Array = []
+	var abs_p := ProjectSettings.globalize_path(pasta_user)
+	if not DirAccess.dir_exists_absolute(abs_p):
+		return itens
+	var d := DirAccess.open(abs_p)
+	if d == null:
+		return itens
+	for arq in d.get_files():
+		var ext := arq.get_extension().to_lower()
+		if not exts.is_empty() and not (ext in exts):
+			continue
+		var cam := abs_p.path_join(arq)
+		var tam := 0
+		var f := FileAccess.open(cam, FileAccess.READ)
+		if f:
+			tam = f.get_length()
+			f.close()
+		itens.append({
+			"nome": arq,
+			"caminho": cam,
+			"extensao": ext,
+			"tamanho": tam,
+			"modificado": float(FileAccess.get_modified_time(cam)),
+			"tipo": "arquivo"
+		})
+	itens.sort_custom(func(a, b): return float(a.get("modificado", 0.0)) > float(b.get("modificado", 0.0)))
+	return itens
 
 func request_projetos():
-	send_to_brain({"action": "list_projetos"})
+	if is_connected_to_brain():
+		send_to_brain({"action": "list_projetos"})
+	elif _modo_celular():
+		var progs := _listar_arquivos_pasta_local("user://programas_criados", ["gd", "py", "js", "html", "css", "java", "cpp", "c", "ino", "sql", "txt"])
+		var imgs := _listar_arquivos_pasta_local("user://imagens_geradas", ["png", "jpg", "jpeg", "webp"])
+		var eqs := _listar_arquivos_pasta_local("user://equacoes", ["png"])
+		var cats: Array = [
+			{
+				"id": "programas",
+				"grupo": "criacoes",
+				"titulo": "Programas",
+				"total": progs.size(),
+				"dica": "Códigos e scripts criados no chat ou na área de Programação deste aparelho.",
+				"grupos": [] if progs.is_empty() else [{"titulo": "Scripts salvos no celular", "itens": progs}]
+			},
+			{
+				"id": "imagens",
+				"grupo": "criacoes",
+				"titulo": "Imagens",
+				"total": imgs.size() + eqs.size(),
+				"dica": "Artes geradas pela Zenith e equações matemáticas renderizadas neste aparelho.",
+				"grupos": (
+					([] if imgs.is_empty() else [{"titulo": "Imagens geradas", "itens": imgs}]) +
+					([] if eqs.is_empty() else [{"titulo": "Equações renderizadas", "itens": eqs}])
+				)
+			}
+		]
+		emit_signal("projetos_dados", {"categorias": cats})
 
 
 # v1.6.1 — Biblioteca > Fontes / Bíblia (o que ela usa como base)
@@ -1314,16 +1659,46 @@ func request_fonte_apagar_aprendido(id: String):
 	send_to_brain({"action": "fonte_apagar_aprendido", "id": id})
 
 func request_abrir_projeto(caminho: String):
-	send_to_brain({"action": "open_projeto", "caminho": caminho})
+	if is_connected_to_brain():
+		send_to_brain({"action": "open_projeto", "caminho": caminho})
+	elif _modo_celular() and FileAccess.file_exists(caminho):
+		OS.shell_open(caminho)
 
 func request_ver_projeto(caminho: String):
-	send_to_brain({"action": "view_projeto", "caminho": caminho})
+	if is_connected_to_brain():
+		send_to_brain({"action": "view_projeto", "caminho": caminho})
+	elif _modo_celular() and FileAccess.file_exists(caminho):
+		var ext := caminho.get_extension().to_lower()
+		if ext in ["png", "jpg", "jpeg", "webp", "bmp"]:
+			emit_signal("chat_image", caminho, caminho.get_file())
+		else:
+			var f := FileAccess.open(caminho, FileAccess.READ)
+			if f:
+				var txt := f.get_as_text()
+				f.close()
+				emit_signal("akira_chat_message", "ai", "📄 **" + caminho.get_file() + "**\n```" + ext + "\n" + txt + "\n```")
 
 func request_memories(limit: int = 30):
-	send_to_brain({"action": "list_memories", "limit": limit})
+	if is_connected_to_brain():
+		send_to_brain({"action": "list_memories", "limit": limit})
+	elif _modo_celular():
+		var mems: Array = []
+		var inicio := maxi(0, _historico_mobile.size() - limit)
+		for i in range(_historico_mobile.size() - 1, inicio - 1, -1):
+			var m = _historico_mobile[i]
+			if m is Dictionary and str(m.get("text", "")).strip_edges() != "":
+				mems.append({
+					"text": str(m.get("text", "")),
+					"timestamp": str(m.get("ts", "Hoje")),
+					"mem_type": "fact" if str(m.get("sender", "")) == "user" else "chat_raw"
+				})
+		emit_signal("memories_list", mems)
 
 func request_delete_conversation(id: String):
-	send_to_brain({"action": "delete_conversation", "id": id})
+	if is_connected_to_brain():
+		send_to_brain({"action": "delete_conversation", "id": id})
+	elif _modo_celular():
+		request_new_conversation()
 
 func request_settings():
 	if is_connected_to_brain():
@@ -1362,7 +1737,29 @@ func send_unlock(password: String):
 func test_api_key(provider: String, key: String, custom_url: String = ""):
 	send_to_brain({"action": "test_api_key", "provider": provider, "key": key, "custom_url": custom_url})
 
+func _iniciar_voz_ao_vivo() -> void:
+	if not _modo_celular():
+		return
+	if not ResourceLoader.exists("res://zenith_voz_ao_vivo.gd"):
+		return
+	var sc = load("res://zenith_voz_ao_vivo.gd")
+	if sc == null or not sc.can_instantiate():
+		return
+	_voz_ao_vivo = Node.new()
+	_voz_ao_vivo.name = "ZenithVozAoVivo"
+	_voz_ao_vivo.set_script(sc)
+	add_child(_voz_ao_vivo)
+	if _voz_ao_vivo.has_method("configurar"):
+		_voz_ao_vivo.configurar(self)
+
+func obter_chaves_locais_para_voz() -> Dictionary:
+	return _carregar_chaves_locais_dict()
+
 func request_mic_start():
+	if DisplayServer.tts_is_speaking():
+		DisplayServer.tts_stop()
+	if _audio_player_el != null and is_instance_valid(_audio_player_el) and _audio_player_el.playing:
+		_audio_player_el.stop()
 	if get_node_or_null("/root/ZenithUX") != null:
 		get_node("/root/ZenithUX").tocar("mic_on")
 	if is_connected_to_brain():
@@ -1370,6 +1767,9 @@ func request_mic_start():
 	elif _modo_celular():
 		if OS.get_name() == "Android":
 			OS.request_permission("android.permission.RECORD_AUDIO")
+		if _voz_ao_vivo != null and is_instance_valid(_voz_ao_vivo) and _voz_ao_vivo.has_method("iniciar"):
+			_voz_ao_vivo.iniciar()
+			return
 		emit_signal("mic_state_changed", true)
 		var ponte = get_node_or_null("PonteAndroid")
 		if ponte != null and ponte.get("_plugin") != null:
@@ -1383,6 +1783,9 @@ func request_mic_stop():
 	if is_connected_to_brain():
 		send_to_brain({"action": "mic_stop"})
 	elif _modo_celular():
+		if _voz_ao_vivo != null and is_instance_valid(_voz_ao_vivo) and _voz_ao_vivo.has_method("parar"):
+			_voz_ao_vivo.parar(true)
+			return
 		var ponte = get_node_or_null("PonteAndroid")
 		if ponte != null and ponte.get("_plugin") != null:
 			ponte.chamar_local("mic.parar", {})
