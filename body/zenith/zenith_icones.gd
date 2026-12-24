@@ -51,11 +51,11 @@ static func aplicar(btn: Button, nome: String, cor: Color, tam: int = 18) -> voi
 		return
 	btn.icon = t
 	btn.expand_icon = false
-	btn.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var so_ic := btn.text.is_empty()
+	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER if so_ic else HORIZONTAL_ALIGNMENT_LEFT
 	btn.add_theme_constant_override("icon_max_width", tam)
-	btn.add_theme_constant_override("h_separation", 8)
-	if btn.text != "":
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.add_theme_constant_override("h_separation", 0 if so_ic else 8)
+	btn.alignment = HORIZONTAL_ALIGNMENT_CENTER if so_ic else HORIZONTAL_ALIGNMENT_LEFT
 	btn.add_theme_color_override("icon_normal_color", cor)
 	btn.add_theme_color_override("icon_hover_color", cor.lightened(0.25))
 	btn.add_theme_color_override("icon_pressed_color", cor.lightened(0.4))

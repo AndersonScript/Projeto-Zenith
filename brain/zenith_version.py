@@ -15,8 +15,8 @@ import re
 import sys
 from pathlib import Path
 
-VERSAO = "v1.0"
-ROTULO = "1.0 Oficial"          # como aparece para quem não é programador (site, Release, /versao)
+VERSAO = "v1.30"
+ROTULO = "1.30 Base"            # como aparece para quem não é programador (site, Release, /versao)
 NOME = "Zenith"
 DESCRICAO = "Cérebro Python + Corpo Godot"
 def edicao() -> str:

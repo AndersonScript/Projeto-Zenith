@@ -30,6 +30,22 @@ func _ready() -> void:
 		_players.append(p)
 	_gerar_sons_padrao()
 	_recarregar_customizados()
+	var tree := get_tree()
+	if tree != null:
+		if not tree.node_added.is_connected(_ao_entrar_no):
+			tree.node_added.connect(_ao_entrar_no)
+		_vincular_arvore_defer.call_deferred(tree.root)
+
+func _ao_entrar_no(no: Node) -> void:
+	if no is Button and not (no is OptionButton) and not (no is CheckBox) and not (no is CheckButton):
+		vincular_botao(no as Button)
+
+func _vincular_arvore_defer(no: Node) -> void:
+	if no == null or not is_instance_valid(no):
+		return
+	_ao_entrar_no(no)
+	for filho in no.get_children():
+		_vincular_arvore_defer(filho)
 
 func _carregar_cfg() -> void:
 	if not FileAccess.file_exists(CFG_PATH):
@@ -163,16 +179,42 @@ func _sintetizar_duplo(fa: float, fb: float, dura: float, durb: float, amp: floa
 	wav.data = buf
 	return wav
 
+func _matar_tween_botao(b: Button) -> void:
+	if b.has_meta("_tw_press"):
+		var antigo = b.get_meta("_tw_press")
+		if antigo is Tween and antigo.is_valid():
+			antigo.kill()
+
 func vincular_botao(b: Button) -> void:
 	if b == null or not is_instance_valid(b) or b.has_meta("ux_ligado"):
 		return
+	if b is OptionButton or b is CheckBox or b is CheckButton:
+		return
 	b.set_meta("ux_ligado", true)
+	b.pivot_offset = b.size * 0.5
+	b.resized.connect(func():
+		if is_instance_valid(b):
+			b.pivot_offset = b.size * 0.5)
 	b.button_down.connect(func():
+		if not is_instance_valid(b) or b.disabled:
+			return
 		tocar("click")
 		b.pivot_offset = b.size * 0.5
-		var tw := b.create_tween()
-		tw.tween_property(b, "scale", Vector2(0.95, 0.95), 0.055).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT))
-	b.button_up.connect(func():
+		_matar_tween_botao(b)
+		var tw := b.create_tween().set_parallel(true)
+		tw.tween_property(b, "scale", Vector2(0.96, 0.96), 0.055).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(b, "self_modulate", Color(0.92, 0.96, 1.0, 1.0), 0.055)
+		b.set_meta("_tw_press", tw))
+	var restaurar := func():
+		if not is_instance_valid(b):
+			return
 		b.pivot_offset = b.size * 0.5
-		var tw := b.create_tween()
-		tw.tween_property(b, "scale", Vector2.ONE, 0.11).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT))
+		_matar_tween_botao(b)
+		var tw := b.create_tween().set_parallel(true)
+		tw.tween_property(b, "scale", Vector2.ONE, 0.11).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(b, "self_modulate", Color.WHITE, 0.11)
+		b.set_meta("_tw_press", tw)
+	b.button_up.connect(restaurar)
+	b.mouse_exited.connect(func():
+		if is_instance_valid(b) and b.scale != Vector2.ONE:
+			restaurar.call())

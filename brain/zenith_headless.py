@@ -285,6 +285,7 @@ class ZenithHeadlessBrain:
             "pin_conversation": self._handle_pin_conversation,
             "rename_conversation": self._handle_rename_conversation,
             "list_memories": self._handle_list_memories,
+            "concluir_memoria": self._handle_concluir_memoria,      # v1.30: concluir tarefa na memória em 3 camadas
             "list_projetos": self._handle_list_projetos,            # v1.6: painel Biblioteca
             "fonte_add": self._handle_fonte_add,                    # v1.6.1: Biblioteca > Fontes (adicionar documento)
             "fonte_remover": self._handle_fonte_remover,
@@ -1607,6 +1608,12 @@ class ZenithHeadlessBrain:
         # existia (o recall já rodava por trás de cada resposta).
         itens = self.core.memory.list_recent(limit=int(data.get("limit", 30)))
         self.bridge.send({"action": "memories_list", "items": itens})
+
+    def _handle_concluir_memoria(self, data):
+        mem_id = str((data or {}).get("id", "")).strip()
+        if mem_id and self.core.memory.concluir_memoria(mem_id):
+            self.core._fatos_cache = None
+        self._handle_list_memories({"limit": 40})
 
     def _handle_delete_conversation(self, data):
         conv_id = data.get("id")

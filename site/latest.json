@@ -1,6 +1,6 @@
 {
   "versao": "1.0",
-  "data": "2026-11-12",
+  "data": "2026-12-24",
   "notas": "Atualização Zenith: APK Android 1.20 com Ponte por E-mail (Celular ↔ PC) sem banco de dados centralizado, comandos remotos (status, print, busca e envio de arquivos) e sincronização privada.",
   "pacote": {
     "arquivo": "Zenith_app_1.0.zip",
@@ -32,12 +32,12 @@
     "tamanho": 12782131
   },
   "android": {
-    "versao": "1.29",
+    "versao": "1.30",
     "arquivo": "Zenith.apk",
-    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.29",
-    "sha256": "35142699e04fb9c4f589d72d7a24dec03cd0a857bee50c14188fdaa49b08b2c9",
-    "tamanho": 46954462,
-    "notas": "Zenith v1.29: abertura imediata sem tela preta no atalho, correcao de boca e articulacoes dos dois bracos + compilador <criar_movimento> e Six-Seven, geracao real de imagens no chat, equacoes matematicas estilo matplotlib ($$...$$ e simbolos Unicode), area de Programacao restaurada, Modo Meio estilo YouTube + botoes faceis de Mover Eixos e Rotacionar o VRM (inclusive na Biblioteca e Programacao) e microfone com escrita automatica ao vivo enquanto fala."
+    "url": "https://projeto-zenith-five.vercel.app/Zenith.apk?v=1.30",
+    "sha256": "254b147d7e7aace51c61f25dc4486ed99f8895f7cbe14478d33a45a6e178f71a",
+    "tamanho": 46999981,
+    "notas": "Zenith v1.30 (Etapa 1): alinhamento visual e animações ZenithUX universais, cores vivas do Estúdio em 100% do PC e celular + tema Esmeralda Zenith 1.0, GIF animado offline no celular e PC, barra inferior fixa de 5 destinos + Modo Meio padrão, painel expansível Raio-X da Zenith, Memória em 3 camadas sem fixação em assunto antigo + múltiplas conversas pesquisáveis no celular, conector de API personalizada no celular, header x-goog-api-key, boca TTS sincronizada em tempo real, microfone anti-429 e sandbox GDScript."
   },
   "vrm": {
     "versao": "1.0",
@@ -47,6 +47,6 @@
     "tamanho": 16383668,
     "notas": "Avatar 3D oficial humanoide VRM da Zenith criado pelo Anderson com textura personalizada esmeralda steampunk."
   },
-  "version": "1.29",
-  "notes": "Zenith v1.29: Abertura imediata sem tela preta, boca e bracos corrigidos + criacao de movimentos com as duas maos, geracao real de imagens, equacoes matematicas estilo matplotlib, Programacao + controles de eixos do VRM e microfone com escrita automatica ao vivo."
+  "version": "1.30",
+  "notes": "Zenith v1.30 (Etapa 1): alinhamento visual e animações ZenithUX universais, cores vivas do Estúdio em 100% do PC e celular + tema Esmeralda Zenith 1.0, GIF animado offline no celular e PC, barra inferior fixa de 5 destinos + Modo Meio padrão, painel expansível Raio-X da Zenith, Memória em 3 camadas sem fixação em assunto antigo + múltiplas conversas pesquisáveis no celular, conector de API personalizada no celular, header x-goog-api-key, boca TTS sincronizada em tempo real, microfone anti-429 e sandbox GDScript."
 }

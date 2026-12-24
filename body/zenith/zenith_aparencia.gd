@@ -26,6 +26,9 @@ const CHAVES_PALETA := ["BG_BASE", "BG_PANEL", "BG_SURFACE", "BG_SURFACE_2", "BG
 
 # Pontos de partida (não são "o estilo do Zenith": o padrão é o neutro e o resto é do usuário).
 const PRESETS := {
+	"esmeralda_zenith": {"nome": "Esmeralda Zenith 1.0", "BG_BASE": "0d0f12", "BG_PANEL": "11151b", "BG_SURFACE": "14181f", "BG_SURFACE_2": "1c222b",
+		"BG_SURFACE_3": "242c38", "BORDER": "28313e", "CYAN": "3fd6b8", "CYAN_DIM": "26967f", "MAGENTA": "f5a257", "GREEN": "3fd6b8",
+		"RED": "f87171", "TEXT_PRIMARY": "eef3f6", "TEXT_SECOND": "a9b7c4", "TEXT_MUTED": "7d8c9b", "BUBBLE_USER": "163532", "BUBBLE_AI": "14181f"},
 	"neutro": {"nome": "Neutro (padrão)", "BG_BASE": "0b0d17", "BG_PANEL": "11141f", "BG_SURFACE": "11141f", "BG_SURFACE_2": "181c2b",
 		"BG_SURFACE_3": "222740", "BORDER": "2a3050", "CYAN": "22d3ee", "CYAN_DIM": "0e7c93", "MAGENTA": "f472b6", "GREEN": "34d399",
 		"RED": "f87171", "TEXT_PRIMARY": "eef1ff", "TEXT_SECOND": "aab2d5", "TEXT_MUTED": "8089b3", "BUBBLE_USER": "123a48", "BUBBLE_AI": "181c2b"},

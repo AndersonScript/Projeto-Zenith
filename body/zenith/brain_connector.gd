@@ -88,6 +88,21 @@ var _fila_equacoes: Array = []
 var _eq_atual: Dictionary = {}
 var _contador_eq: int = 0
 var _gemini_descobriu_modelos: bool = false
+var _store_mobile: RefCounted = null
+var _endpoints_mobile: Array = []
+var _ultimo_provedor_falhou: bool = false
+var _ultima_latencia_ms: int = 0
+var _ts_inicio_req_ai: int = 0
+var _ultimo_modelo_usado: String = ""
+var _tts_monitor_timer: Timer = null
+var _tts_monitor_inicio_ms: int = 0
+var _tts_monitor_ativo: bool = false
+var _openrouter_modelos_free: Array = ["meta-llama/llama-3.3-70b-instruct:free", "google/gemma-3-27b-it:free", "qwen/qwen-2.5-72b-instruct:free"]
+var _openrouter_tentando: bool = false
+var _openrouter_idx: int = 0
+var _openrouter_chave_atual: String = ""
+var _openrouter_prompt_atual: String = ""
+const ENDPOINTS_CRIPTO_PATH := "user://endpoints_mobile.bin"
 
 func _ready():
 	websocket.inbound_buffer_size = TAMANHO_MAXIMO_MENSAGEM
@@ -132,6 +147,8 @@ func _ready():
 	_http_eq.request_completed.connect(_ao_resposta_http_eq)
 	
 	_carregar_config_mobile()
+	_iniciar_store_mobile()
+	_carregar_endpoints_mobile()
 	_carregar_historico_mobile()
 	
 	if _modo_celular() and not tem_servidor_pc_configurado():
@@ -290,7 +307,85 @@ func _salvar_config_mobile() -> void:
 	if f:
 		f.store_string(JSON.stringify(_config_mobile))
 
+func _iniciar_store_mobile() -> void:
+	if _store_mobile == null and ResourceLoader.exists("res://zenith_conversas_mobile.gd"):
+		var sc = load("res://zenith_conversas_mobile.gd")
+		if sc != null:
+			_store_mobile = sc.new()
+			_store_mobile.carregar()
+
+func _carregar_endpoints_mobile() -> void:
+	_endpoints_mobile.clear()
+	if not FileAccess.file_exists(ENDPOINTS_CRIPTO_PATH):
+		return
+	var fc = FileAccess.open_encrypted_with_pass(ENDPOINTS_CRIPTO_PATH, FileAccess.READ, _senha_aparelho())
+	if fc:
+		var parsed = JSON.parse_string(fc.get_as_text())
+		fc.close()
+		if parsed is Array:
+			_endpoints_mobile = parsed
+
+func _salvar_endpoints_mobile() -> void:
+	var fc = FileAccess.open_encrypted_with_pass(ENDPOINTS_CRIPTO_PATH, FileAccess.WRITE, _senha_aparelho())
+	if fc:
+		fc.store_string(JSON.stringify(_endpoints_mobile))
+		fc.close()
+
+func _achar_endpoint_mobile(eid: String) -> Dictionary:
+	for ep in _endpoints_mobile:
+		if ep is Dictionary and str(ep.get("id", "")) == eid:
+			return ep
+	return {}
+
+func _salvar_endpoint_mobile_dict(data: Dictionary) -> void:
+	var eid := str(data.get("id", "")).strip_edges()
+	var nome := str(data.get("nome", data.get("name", ""))).strip_edges()
+	var url := str(data.get("url", data.get("api_url", ""))).strip_edges()
+	var chave := str(data.get("chave", data.get("api_key", ""))).strip_edges()
+	var modelo := str(data.get("modelo", data.get("model_name", ""))).strip_edges()
+	if nome.is_empty():
+		nome = "API Personalizada"
+	if eid.is_empty() or eid == "__novo__":
+		eid = "custom_" + str(Time.get_unix_time_from_system())
+	var achou := false
+	for ep in _endpoints_mobile:
+		if ep is Dictionary and str(ep.get("id", "")) == eid:
+			ep["nome"] = nome
+			ep["url"] = url
+			if not chave.is_empty() and not chave.begins_with("••••"):
+				ep["chave"] = chave
+			ep["modelo"] = modelo
+			achou = true
+			break
+	if not achou:
+		_endpoints_mobile.append({
+			"id": eid,
+			"nome": nome,
+			"url": url,
+			"chave": chave,
+			"modelo": modelo
+		})
+	_salvar_endpoints_mobile()
+	_provedor_atual = eid
+	_ultimo_provedor_falhou = false
+	_salvar_config_mobile()
+	_emitir_configuracoes_mobile()
+	emit_signal("chaves_resultado", true, "✓ API personalizada '" + nome + "' salva e ativada no aparelho!")
+
+func _remover_endpoint_mobile(eid: String) -> void:
+	for i in range(_endpoints_mobile.size() - 1, -1, -1):
+		if _endpoints_mobile[i] is Dictionary and str(_endpoints_mobile[i].get("id", "")) == eid:
+			_endpoints_mobile.remove_at(i)
+	_salvar_endpoints_mobile()
+	if _provedor_atual == eid:
+		_provedor_atual = "gemini"
+		_salvar_config_mobile()
+	_emitir_configuracoes_mobile()
+
 func _carregar_historico_mobile() -> void:
+	if _store_mobile != null:
+		_historico_mobile = _store_mobile.mensagens_ativas()
+		return
 	_historico_mobile.clear()
 	if FileAccess.file_exists(CONVERSAS_LOCAL_PATH):
 		var f = FileAccess.open(CONVERSAS_LOCAL_PATH, FileAccess.READ)
@@ -300,17 +395,35 @@ func _carregar_historico_mobile() -> void:
 				_historico_mobile = parsed
 
 func _salvar_historico_mobile() -> void:
+	if _store_mobile != null:
+		_store_mobile.salvar_conversas()
+		return
 	var f = FileAccess.open(CONVERSAS_LOCAL_PATH, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(_historico_mobile))
 
 func _emitir_configuracoes_mobile() -> void:
 	var entradas = [
-		{"id": "gemini", "nome": "Gemini (Google)", "pronta": true},
-		{"id": "groq", "nome": "Groq (Llama 3)", "pronta": true},
-		{"id": "openai", "nome": "OpenAI (ChatGPT)", "pronta": true},
-		{"id": "claude", "nome": "Claude (OpenRouter)", "pronta": true}
+		{"id": "gemini", "nome": "Gemini (Google)", "rotulo": "Gemini (Google)", "pronta": true},
+		{"id": "groq", "nome": "Groq (Llama 3)", "rotulo": "Groq (Llama 3)", "pronta": true},
+		{"id": "openai", "nome": "OpenAI (ChatGPT)", "rotulo": "OpenAI (ChatGPT)", "pronta": true},
+		{"id": "claude", "nome": "Claude (OpenRouter)", "rotulo": "Claude (OpenRouter)", "pronta": true},
+		{"id": "llama", "nome": "Llama Grátis (OpenRouter)", "rotulo": "Llama Grátis (OpenRouter)", "pronta": true}
 	]
+	for ep in _endpoints_mobile:
+		if ep is Dictionary:
+			var k_ep := str(ep.get("chave", ""))
+			var masc := ("••••" + k_ep.substr(k_ep.length() - 4)) if k_ep.length() >= 4 else ""
+			entradas.append({
+				"id": str(ep.get("id", "")),
+				"nome": str(ep.get("nome", "API Personalizada")),
+				"rotulo": "🌐 " + str(ep.get("nome", "API Personalizada")),
+				"url": str(ep.get("url", "")),
+				"chave": masc,
+				"modelo": str(ep.get("modelo", "")),
+				"pronta": false,
+				"personalizada": true
+			})
 	var conf = {
 		"persona_name": str(_config_mobile.get("persona_name", "Zenith")),
 		"user_name": str(_config_mobile.get("user_name", "")),
@@ -335,21 +448,23 @@ func _emitir_conversas_mobile() -> void:
 	if _emitindo_conversas:
 		return
 	_emitindo_conversas = true
-	emit_signal("conversations_list", [
-		{"id": "celular_main", "title": "Conversa do Celular", "active": true, "updated_at": "Hoje"}
-	])
-	if not _conversa_inicial_carregada:
-		_conversa_inicial_carregada = true
-		_carregar_historico_mobile()
-		if not _historico_mobile.is_empty():
-			emit_signal("conversation_loaded", "celular_main", "Conversa do Celular", _historico_mobile)
-		else:
-			var boas_vindas = "Olá! Eu sou a Zenith! 🌟\n\nEstou funcionando 100% no seu celular, sem depender de computador! Para conversarmos, adicione sua chave de IA no menu lateral ⚙ > Chaves de IA (a chave do Google Gemini é gratuita!)."
-			var hora = Time.get_time_string_from_system().substr(0, 5)
-			_historico_mobile.append({"text": boas_vindas, "sender": "ai", "ts": hora})
-			_salvar_historico_mobile()
-			emit_signal("akira_chat_message", "ai", boas_vindas)
+	_iniciar_store_mobile()
+	if _store_mobile != null:
+		emit_signal("conversations_list", _store_mobile.listar_itens())
+		if not _conversa_inicial_carregada:
+			_conversa_inicial_carregada = true
+			_historico_mobile = _store_mobile.mensagens_ativas()
+			emit_signal("conversation_loaded", _store_mobile.ativa_id, _store_mobile.titulo_ativo(), _historico_mobile)
+	else:
+		emit_signal("conversations_list", [
+			{"id": "celular_main", "title": "Conversa do Celular", "active": true, "updated_at": "Hoje"}
+		])
 	_emitindo_conversas = false
+
+func buscar_conversas_local(filtro: String) -> Array:
+	if _cerebro_local() and _store_mobile != null:
+		return _store_mobile.listar_itens(filtro)
+	return []
 
 const CHAVES_CRIPTO_PATH := "user://chaves_local.bin"
 
@@ -452,17 +567,27 @@ func _prompt_sistema_mobile() -> String:
 	base += "1. CORPO 3D E MOVIMENTOS: Para executar um movimento pronto, inclua <corpo>movimento:NOME</corpo> (disponíveis: pulo, pulo_alto, pulo_duplo, mortal, mortal_frente, estrela, dancar, girar, careta, reverencia, aceno_grande, six_seven). Para criar QUALQUER movimento novo com os DOIS braços/corpo, inclua JSON válido em uma linha: <criar_movimento>{\"nome\":\"meu_mov\",\"duracao\":1.6,\"quadros\":[{\"t\":0.0},{\"t\":0.5,\"braco_dir\":-75,\"braco_esq\":-45,\"cotovelo_dir\":70,\"cotovelo_esq\":70},{\"t\":1.0,\"braco_dir\":-45,\"braco_esq\":-75,\"cotovelo_dir\":70,\"cotovelo_esq\":70},{\"t\":1.6}]}</criar_movimento><corpo>movimento:meu_mov</corpo> (eixos: corpo_x, corpo_y [-1.2 a 3.5], corpo_yaw, corpo_pitch, corpo_roll, cabeca_yaw, cabeca_pitch, cabeca_roll, braco_dir, braco_esq [-160=alto, 0=baixo], abrir_dir, abrir_esq, cotovelo_dir, cotovelo_esq [0 a 135]).\n"
 	base += "2. CRIAR IMAGENS DE VERDADE: NUNCA diga que não consegue gerar imagens! Sempre que pedirem para criar, gerar, fazer ou desenhar uma imagem/foto/arte, escreva uma breve legenda amigável em português e inclua obrigatoriamente a tag <gerar_imagem>detailed visual description in English, high quality digital art, sharp focus</gerar_imagem>. O aplicativo baixa e exibe a imagem real na tela!\n"
 	base += "3. PROGRAMAÇÃO COMPLETA: Você programa perfeitamente em GDScript, Python, JavaScript, HTML/CSS, C++, Arduino/ESP32, Java e SQL. Sempre entregue o código completo em blocos ```linguagem ... ```.\n"
-	base += "4. MATEMÁTICA E FÍSICA (ESTILO MATPLOTLIB): Para equações principais em destaque, coloque a fórmula LaTeX entre $$ ... $$ em uma linha própria (ex.: $$v = \\sqrt{2 \\cdot g \\cdot h}$$) — o app renderiza automaticamente como imagem gráfica nítida! No meio das frases, escreva unidades e expoentes limpos em Unicode (ex.: 9,8 m/s², 31,3 m/s, Δt, √, π) sem cifrões soltos."
+	base += "4. MATEMÁTICA E FÍSICA (ESTILO MATPLOTLIB): Para equações principais em destaque, coloque a fórmula LaTeX entre $$ ... $$ em uma linha própria (ex.: $$v = \\sqrt{2 \\cdot g \\cdot h}$$) — o app renderiza automaticamente como imagem gráfica nítida! No meio das frases, escreva unidades e expoentes limpos em Unicode (ex.: 9,8 m/s², 31,3 m/s, Δt, √, π) sem cifrões soltos.\n"
+	base += "5. MEMÓRIA EM 3 CAMADAS: Se o usuário contar um fato permanente sobre ele (nome, preferência, aparelho, curso), use <lembrar>fato curto</lembrar>. Se contar uma tarefa/projeto temporário desta semana, use <lembrar_tarefa>tarefa curta</lembrar_tarefa>. NUNCA puxe assunto antigo sem o usuário pedir!"
+	if _store_mobile != null:
+		var bloco_mem: String = _store_mobile.bloco_prompt_memoria()
+		if not bloco_mem.is_empty():
+			base += "\n" + bloco_mem
 	return base
 
 func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 	if _ai_respondendo:
 		return
 	
-	var hora = Time.get_time_string_from_system().substr(0, 5)
 	var texto_hist := text if not text.strip_edges().is_empty() else "[Imagem/arquivo anexado]"
-	_historico_mobile.append({"text": texto_hist, "sender": "user", "ts": hora})
-	_salvar_historico_mobile()
+	if _store_mobile != null:
+		_store_mobile.adicionar_mensagem("user", texto_hist)
+		_historico_mobile = _store_mobile.mensagens_ativas()
+		emit_signal("conversations_list", _store_mobile.listar_itens())
+	else:
+		var hora = Time.get_time_string_from_system().substr(0, 5)
+		_historico_mobile.append({"text": texto_hist, "sender": "user", "ts": hora})
+		_salvar_historico_mobile()
 	_anexos_pendentes = anexos.duplicate()
 	
 	var t_lower = text.to_lower().strip_edges()
@@ -563,12 +688,17 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 		_entregar_resposta_ia("Criando sua imagem agora mesmo! Ela aparecerá logo abaixo em instantes.")
 		return
 
-	# 3. Chaves de IA
+	# 3. Chaves de IA (ou API Personalizada salva no aparelho)
 	var chaves = _carregar_chaves_locais_dict()
 	var prov_escolhido = _provedor_atual
 	var chave_escolhida = ""
-	
-	if chaves.has(prov_escolhido) and chaves[prov_escolhido].size() > 0:
+	var ep_custom := _achar_endpoint_mobile(prov_escolhido)
+
+	if not ep_custom.is_empty() and not str(ep_custom.get("url", "")).strip_edges().is_empty():
+		chave_escolhida = str(ep_custom.get("chave", "local")).strip_edges()
+		if chave_escolhida.is_empty():
+			chave_escolhida = "local"
+	elif chaves.has(prov_escolhido) and chaves[prov_escolhido].size() > 0:
 		chave_escolhida = str(chaves[prov_escolhido][0])
 	else:
 		for p in ["gemini", "groq", "openai", "claude", "llama"]:
@@ -576,6 +706,7 @@ func _processar_chat_standalone(text: String, anexos: Array = []) -> void:
 				prov_escolhido = p
 				chave_escolhida = str(chaves[p][0])
 				_provedor_atual = p
+				_salvar_config_mobile()
 				break
 	
 	if chave_escolhida.is_empty() and prompt_img_direto != "":
@@ -692,22 +823,48 @@ func _ao_resposta_http_search(result: int, response_code: int, _headers: PackedS
 	_despachar_ia(prov, chave, prompt_enriquecido)
 
 func _despachar_ia(prov: String, chave: String, prompt_final: String) -> void:
+	_ts_inicio_req_ai = Time.get_ticks_msec()
+	_openrouter_tentando = false
+	var ep_custom := _achar_endpoint_mobile(prov)
+	if not ep_custom.is_empty():
+		var u_ep := str(ep_custom.get("url", "")).strip_edges()
+		if not u_ep.ends_with("/chat/completions") and not u_ep.ends_with("/messages"):
+			u_ep = u_ep.trim_suffix("/") + "/chat/completions"
+		var m_ep := str(ep_custom.get("modelo", "")).strip_edges()
+		if m_ep.is_empty():
+			m_ep = "gpt-4o-mini"
+		_ultimo_modelo_usado = m_ep
+		_enviar_openai_compativel(u_ep, str(ep_custom.get("chave", chave)), m_ep, prompt_final)
+		return
 	match prov:
 		"gemini":
 			_gemini_modelo_idx = 0
 			_gemini_descobriu_modelos = false
 			_enviar_gemini(chave, prompt_final)
 		"groq":
+			_ultimo_modelo_usado = "llama-3.3-70b-versatile"
 			_enviar_openai_compativel("https://api.groq.com/openai/v1/chat/completions", chave, "llama-3.3-70b-versatile", prompt_final)
 		"openai":
+			_ultimo_modelo_usado = "gpt-4o-mini"
 			_enviar_openai_compativel("https://api.openai.com/v1/chat/completions", chave, "gpt-4o-mini", prompt_final)
 		"claude":
 			if chave.strip_edges().begins_with("sk-ant-"):
+				_ultimo_modelo_usado = "claude-3-5-haiku-20241022"
 				_enviar_claude_direto(chave, prompt_final)
 			else:
-				_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", chave, "anthropic/claude-3.5-haiku", prompt_final)
+				_openrouter_tentando = true
+				_openrouter_idx = 0
+				_openrouter_chave_atual = chave
+				_openrouter_prompt_atual = prompt_final
+				_ultimo_modelo_usado = _openrouter_modelos_free[0]
+				_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", chave, _openrouter_modelos_free[0], prompt_final)
 		"llama":
-			_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", chave, "meta-llama/llama-3.3-70b-instruct:free", prompt_final)
+			_openrouter_tentando = true
+			_openrouter_idx = 0
+			_openrouter_chave_atual = chave
+			_openrouter_prompt_atual = prompt_final
+			_ultimo_modelo_usado = _openrouter_modelos_free[0]
+			_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", chave, _openrouter_modelos_free[0], prompt_final)
 		_:
 			_gemini_modelo_idx = 0
 			_gemini_descobriu_modelos = false
@@ -752,8 +909,12 @@ func _enviar_gemini(chave: String, prompt_atual: String) -> void:
 	_gemini_prompt_atual = prompt_atual
 	_gemini_tentando = true
 	var mod = _modelos_gemini[_gemini_modelo_idx]
-	var url = "https://generativelanguage.googleapis.com/v1beta/models/" + mod + ":generateContent?key=" + chave.strip_edges()
-	var headers = PackedStringArray(["Content-Type: application/json"])
+	_ultimo_modelo_usado = str(mod)
+	var url = "https://generativelanguage.googleapis.com/v1beta/models/" + mod + ":generateContent"
+	var headers = PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: " + chave.strip_edges()
+	])
 	
 	var contents = []
 	var inicio = maxi(0, _historico_mobile.size() - 8)
@@ -843,7 +1004,10 @@ func _enviar_openai_compativel(url: String, chave: String, modelo: String, promp
 
 func _ao_resposta_http_ai(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	_ai_respondendo = false
+	if _ts_inicio_req_ai > 0:
+		_ultima_latencia_ms = maxi(1, Time.get_ticks_msec() - _ts_inicio_req_ai)
 	if result != HTTPRequest.RESULT_SUCCESS:
+		_ultimo_provedor_falhou = true
 		_anexos_pendentes.clear()
 		_entregar_resposta_ia("⚠ Não consegui conectar com o servidor da IA. Verifique sua conexão com a internet.")
 		return
@@ -871,11 +1035,23 @@ func _ao_resposta_http_ai(result: int, response_code: int, _headers: PackedStrin
 				return
 			elif not _gemini_descobriu_modelos and response_code != 429:
 				_gemini_descobriu_modelos = true
-				var url_m := "https://generativelanguage.googleapis.com/v1beta/models?key=" + _gemini_chave_atual.strip_edges()
-				if _http_models.request(url_m) == OK:
+				var url_m := "https://generativelanguage.googleapis.com/v1beta/models"
+				var hdr_m := PackedStringArray(["x-goog-api-key: " + _gemini_chave_atual.strip_edges()])
+				if _http_models.request(url_m, hdr_m) == OK:
 					_ai_respondendo = true
 					return
+		# Fallback automático de modelos :free no OpenRouter (evita erro 402/404 em contas gratuitas)
+		if _openrouter_tentando and (response_code == 402 or response_code == 404 or response_code == 429):
+			if _openrouter_idx + 1 < _openrouter_modelos_free.size():
+				_openrouter_idx += 1
+				var prox_or := str(_openrouter_modelos_free[_openrouter_idx])
+				_ultimo_modelo_usado = prox_or
+				_ai_respondendo = true
+				_enviar_openai_compativel("https://openrouter.ai/api/v1/chat/completions", _openrouter_chave_atual, prox_or, _openrouter_prompt_atual)
+				return
 		_gemini_tentando = false
+		_openrouter_tentando = false
+		_ultimo_provedor_falhou = true
 		_anexos_pendentes.clear()
 		
 		var msg_erro = "⚠ Erro na IA (código %d)." % response_code
@@ -889,6 +1065,8 @@ func _ao_resposta_http_ai(result: int, response_code: int, _headers: PackedStrin
 		return
 	
 	_gemini_tentando = false
+	_openrouter_tentando = false
+	_ultimo_provedor_falhou = false
 	_anexos_pendentes.clear()
 	
 	var resposta_final = ""
@@ -937,9 +1115,13 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	
 	if resposta.is_empty():
 		resposta = "Pronto! ✨"
-	var hora = Time.get_time_string_from_system().substr(0, 5)
-	_historico_mobile.append({"text": resposta, "sender": "ai", "ts": hora})
-	_salvar_historico_mobile()
+	if _store_mobile != null:
+		_store_mobile.adicionar_mensagem("ai", resposta)
+		_historico_mobile = _store_mobile.mensagens_ativas()
+	else:
+		var hora = Time.get_time_string_from_system().substr(0, 5)
+		_historico_mobile.append({"text": resposta, "sender": "ai", "ts": hora})
+		_salvar_historico_mobile()
 	
 	emit_signal("akira_chat_message", "ai", resposta)
 	if Engine.get_main_loop() and get_node_or_null("/root/ZenithUX") != null:
@@ -973,12 +1155,46 @@ func _entregar_resposta_ia(resposta_bruta: String) -> void:
 	emit_signal("atividade", "falando", "🗣️", "Zenith falando...", true)
 	
 	_falar_tts(resposta)
-	
-	var dur = clampf(float(resposta.length()) * 0.055, 2.0, 12.0)
-	get_tree().create_timer(dur).timeout.connect(func():
-		emit_signal("akira_receive_action", "state_idle")
-		if _img_atual.is_empty():
-			emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false))
+	_iniciar_monitor_fala_tts()
+
+
+func _iniciar_monitor_fala_tts() -> void:
+	if _tts_monitor_timer == null or not is_instance_valid(_tts_monitor_timer):
+		_tts_monitor_timer = Timer.new()
+		_tts_monitor_timer.wait_time = 0.25
+		_tts_monitor_timer.one_shot = false
+		add_child(_tts_monitor_timer)
+		_tts_monitor_timer.timeout.connect(_checar_fim_fala_tts)
+	_tts_monitor_inicio_ms = Time.get_ticks_msec()
+	_tts_monitor_ativo = true
+	if not bool(_config_mobile.get("voice_enabled", true)):
+		_encerrar_estado_fala_tts()
+		return
+	_tts_monitor_timer.start()
+
+
+func _checar_fim_fala_tts() -> void:
+	if not _tts_monitor_ativo:
+		if _tts_monitor_timer:
+			_tts_monitor_timer.stop()
+		return
+	var decorrido_ms: int = Time.get_ticks_msec() - _tts_monitor_inicio_ms
+	if decorrido_ms < 900:
+		return # aguarda o motor TTS iniciar a fala
+	var falando_tts: bool = DisplayServer.tts_is_speaking()
+	var falando_el: bool = (_audio_player_el != null and is_instance_valid(_audio_player_el) and _audio_player_el.playing)
+	if (not falando_tts and not falando_el) or decorrido_ms >= 90000:
+		_encerrar_estado_fala_tts()
+
+
+func _encerrar_estado_fala_tts() -> void:
+	_tts_monitor_ativo = false
+	if _tts_monitor_timer != null and is_instance_valid(_tts_monitor_timer):
+		_tts_monitor_timer.stop()
+	emit_signal("akira_toggle_mouth", false)
+	emit_signal("akira_receive_action", "state_idle")
+	if _img_atual.is_empty():
+		emit_signal("atividade", "ocioso", "🟢", "Zenith pronta", false)
 
 
 func _extrair_e_executar_tags_corpo(texto: String) -> String:
@@ -1017,6 +1233,21 @@ func _extrair_e_executar_tags_corpo(texto: String) -> String:
 		elif cmd == "parar_movimento":
 			emit_signal("movimento", {"action": "movement_stop"})
 	s = rx_corpo.sub(s, "", true)
+	# v1.30 — Memória em 3 camadas no celular (<lembrar> perfil | <lembrar_tarefa> tarefa < 7 dias)
+	var rx_mem := RegEx.new()
+	rx_mem.compile("(?is)<lembrar>\\s*(.+?)\\s*</lembrar>")
+	for m in rx_mem.search_all(s):
+		var f_txt := m.get_string(1).strip_edges()
+		if f_txt != "" and _store_mobile != null:
+			_store_mobile.adicionar_memoria(f_txt, "")
+	s = rx_mem.sub(s, "", true)
+	var rx_tar := RegEx.new()
+	rx_tar.compile("(?is)<lembrar_tarefa>\\s*(.+?)\\s*</lembrar_tarefa>")
+	for m in rx_tar.search_all(s):
+		var t_txt := m.get_string(1).strip_edges()
+		if t_txt != "" and _store_mobile != null:
+			_store_mobile.adicionar_memoria(t_txt, "tarefa")
+	s = rx_tar.sub(s, "", true)
 	return s.strip_edges()
 
 # --- Geração Real de Imagens (baixa PNG/JPG e exibe inline via chat_image) ---
@@ -1293,7 +1524,7 @@ func _rodar_proximo_teste_local() -> void:
 	var k: String = _teste_atual["chave"]
 	var err := ERR_CANT_CONNECT
 	if prov == "gemini":
-		err = _http_test.request("https://generativelanguage.googleapis.com/v1beta/models?key=" + k)
+		err = _http_test.request("https://generativelanguage.googleapis.com/v1beta/models", PackedStringArray(["x-goog-api-key: " + k]))
 	elif prov == "groq":
 		err = _http_test.request("https://api.groq.com/openai/v1/models", PackedStringArray(["Authorization: Bearer " + k]))
 	elif prov == "openai":
@@ -1309,14 +1540,21 @@ func _ao_resposta_http_test(result: int, response_code: int, _headers: PackedStr
 		return
 	var prov: String = _teste_atual.get("provedor", "")
 	var idx: int = int(_teste_atual.get("idx", 0))
+	var eh_custom: bool = bool(_teste_atual.get("custom", false))
+	var ok_t: bool = (result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300)
+	var msg_t := ""
 	if result != HTTPRequest.RESULT_SUCCESS:
-		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Falha de rede ao testar."})
-	elif response_code >= 200 and response_code < 300:
-		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": true, "msg": "✓ Chave válida e online!"})
+		msg_t = "Falha de rede ao testar."
+	elif ok_t:
+		msg_t = "✓ Conexão e chave válidas!"
 	elif response_code == 400 or response_code == 401 or response_code == 403:
-		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Chave inválida ou recusada (%d)." % response_code})
+		msg_t = "Chave inválida ou recusada (%d)." % response_code
 	else:
-		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": false, "msg": "Resposta HTTP %d." % response_code})
+		msg_t = "Resposta HTTP %d." % response_code
+	if eh_custom:
+		emit_signal("api_key_test_result", prov, ok_t, msg_t)
+	else:
+		emit_signal("chaves_teste", {"provedor": prov, "idx": idx, "ok": ok_t, "msg": msg_t})
 	_teste_atual = {}
 	_rodar_proximo_teste_local()
 
@@ -1475,6 +1713,18 @@ func send_to_brain(data_dict: Dictionary):
 	if state == WebSocketPeer.STATE_OPEN:
 		var json_string = JSON.stringify(data_dict)
 		websocket.send_text(json_string)
+	elif _modo_celular():
+		var acao := str(data_dict.get("action", ""))
+		if acao == "save_ai_entry" or acao == "add_ai_endpoint":
+			_salvar_endpoint_mobile_dict(data_dict)
+		elif acao == "remove_ai_entry" or acao == "remove_ai_endpoint":
+			_remover_endpoint_mobile(str(data_dict.get("id", "")))
+		elif acao == "chat" and str(data_dict.get("text", "")).strip_edges() == "/parar":
+			if DisplayServer.tts_is_speaking():
+				DisplayServer.tts_stop()
+			if _audio_player_el != null and is_instance_valid(_audio_player_el) and _audio_player_el.playing:
+				_audio_player_el.stop()
+			_encerrar_estado_fala_tts()
 	else:
 		print("Cérebro offline. Não foi possível enviar.")
 
@@ -1525,8 +1775,9 @@ func chave_add(provedor: String, chave: String):
 	if not chave in chaves[provedor]:
 		chaves[provedor].append(chave)
 	_gravar_chaves_locais_dict(chaves)
-	if not tinha_ativa:
+	if not tinha_ativa or _ultimo_provedor_falhou:
 		_provedor_atual = provedor
+		_ultimo_provedor_falhou = false
 		_salvar_config_mobile()
 	if not is_connected_to_brain():
 		_emitir_chaves_locais()
@@ -1566,27 +1817,36 @@ func request_new_conversation():
 	if is_connected_to_brain():
 		send_to_brain({"action": "new_conversation"})
 	elif _modo_celular():
-		_historico_mobile.clear()
-		var boas = "Nova conversa iniciada! Como posso te ajudar agora?"
-		var hora = Time.get_time_string_from_system().substr(0, 5)
-		_historico_mobile.append({"text": boas, "sender": "ai", "ts": hora})
-		_salvar_historico_mobile()
-		emit_signal("conversation_loaded", "celular_main", "Conversa do Celular", _historico_mobile)
+		_iniciar_store_mobile()
+		if _store_mobile != null:
+			var cid: String = _store_mobile.criar_conversa("Nova conversa", false)
+			_store_mobile.adicionar_mensagem("ai", "Nova conversa iniciada! Como posso te ajudar agora?")
+			_historico_mobile = _store_mobile.mensagens_ativas()
+			emit_signal("conversations_list", _store_mobile.listar_itens())
+			emit_signal("conversation_loaded", cid, _store_mobile.titulo_ativo(), _historico_mobile)
 
 func request_load_conversation(id: String):
 	if is_connected_to_brain():
 		send_to_brain({"action": "load_conversation", "id": id})
 	elif _modo_celular():
-		_carregar_historico_mobile()
-		emit_signal("conversation_loaded", "celular_main", "Conversa do Celular", _historico_mobile)
+		_iniciar_store_mobile()
+		if _store_mobile != null and _store_mobile.selecionar_conversa(id):
+			_historico_mobile = _store_mobile.mensagens_ativas()
+			emit_signal("conversation_loaded", _store_mobile.ativa_id, _store_mobile.titulo_ativo(), _historico_mobile)
 
 func request_pin_conversation(id: String, pinned: bool):
 	if is_connected_to_brain():
 		send_to_brain({"action": "pin_conversation", "id": id, "pinned": pinned})
+	elif _modo_celular() and _store_mobile != null:
+		_store_mobile.fixar_conversa(id, pinned)
+		emit_signal("conversations_list", _store_mobile.listar_itens())
 
 func request_rename_conversation(id: String, title: String):
 	if is_connected_to_brain():
 		send_to_brain({"action": "rename_conversation", "id": id, "title": title})
+	elif _modo_celular() and _store_mobile != null:
+		_store_mobile.renomear_conversa(id, title)
+		emit_signal("conversations_list", _store_mobile.listar_itens())
 
 func _listar_arquivos_pasta_local(pasta_user: String, exts: Array) -> Array:
 	var itens: Array = []
@@ -1682,23 +1942,48 @@ func request_memories(limit: int = 30):
 	if is_connected_to_brain():
 		send_to_brain({"action": "list_memories", "limit": limit})
 	elif _modo_celular():
-		var mems: Array = []
-		var inicio := maxi(0, _historico_mobile.size() - limit)
-		for i in range(_historico_mobile.size() - 1, inicio - 1, -1):
-			var m = _historico_mobile[i]
-			if m is Dictionary and str(m.get("text", "")).strip_edges() != "":
-				mems.append({
-					"text": str(m.get("text", "")),
-					"timestamp": str(m.get("ts", "Hoje")),
-					"mem_type": "fact" if str(m.get("sender", "")) == "user" else "chat_raw"
-				})
-		emit_signal("memories_list", mems)
+		_iniciar_store_mobile()
+		if _store_mobile != null:
+			emit_signal("memories_list", _store_mobile.listar_memorias_ui(limit))
+		else:
+			emit_signal("memories_list", [])
+
+func concluir_memoria(mem_id: String) -> void:
+	if is_connected_to_brain():
+		send_to_brain({"action": "concluir_memoria", "id": mem_id})
+	elif _modo_celular() and _store_mobile != null:
+		if _store_mobile.concluir_memoria(mem_id):
+			emit_signal("memories_list", _store_mobile.listar_memorias_ui(40))
+
+func obter_telemetria_raio_x() -> Dictionary:
+	var em_pc: bool = is_connected_to_brain()
+	var mem_cont: Dictionary = _store_mobile.contagem_memorias() if _store_mobile != null else {"perfil": 0, "tarefas": 0}
+	var mic_on: bool = _voz_ao_vivo != null and bool(_voz_ao_vivo.get("_escutando"))
+	var voz_on: bool = bool(_config_mobile.get("voice_enabled", true))
+	return {
+		"provedor": _provedor_atual,
+		"modelo": _ultimo_modelo_usado if _ultimo_modelo_usado != "" else ("automático" if not em_pc else "controlado pelo Cérebro PC"),
+		"latencia_ms": _ultima_latencia_ms,
+		"mem_perfil": int(mem_cont.get("perfil", 0)),
+		"mem_tarefas": int(mem_cont.get("tarefas", 0)),
+		"voz_ativa": voz_on,
+		"mic_ativo": mic_on,
+		"tts_falando": DisplayServer.tts_is_speaking(),
+		"modo_conexao": "Conectado ao Cérebro PC (WebSocket)" if em_pc else "Standalone 100% no aparelho (chaves criptografadas AES-256)",
+		"conversas": _store_mobile.conversas.size() if _store_mobile != null else 1,
+		"conversas_qtd": _store_mobile.conversas.size() if _store_mobile != null else 1
+	}
 
 func request_delete_conversation(id: String):
 	if is_connected_to_brain():
 		send_to_brain({"action": "delete_conversation", "id": id})
 	elif _modo_celular():
-		request_new_conversation()
+		_iniciar_store_mobile()
+		if _store_mobile != null:
+			_store_mobile.apagar_conversa(id)
+			_historico_mobile = _store_mobile.mensagens_ativas()
+			emit_signal("conversations_list", _store_mobile.listar_itens())
+			emit_signal("conversation_loaded", _store_mobile.ativa_id, _store_mobile.titulo_ativo(), _historico_mobile)
 
 func request_settings():
 	if is_connected_to_brain():
@@ -1735,7 +2020,29 @@ func send_unlock(password: String):
 	send_to_brain({"action": "unlock", "password": password})
 
 func test_api_key(provider: String, key: String, custom_url: String = ""):
-	send_to_brain({"action": "test_api_key", "provider": provider, "key": key, "custom_url": custom_url})
+	if is_connected_to_brain():
+		send_to_brain({"action": "test_api_key", "provider": provider, "key": key, "custom_url": custom_url})
+	elif _modo_celular():
+		var k_limpa := key.strip_edges()
+		if k_limpa.is_empty() and provider != "":
+			var ep := _achar_endpoint_mobile(provider)
+			if not ep.is_empty():
+				k_limpa = str(ep.get("chave", "")).strip_edges()
+				if custom_url.is_empty():
+					custom_url = str(ep.get("url", "")).strip_edges()
+		if custom_url.strip_edges() != "":
+			var u := custom_url.strip_edges().trim_suffix("/")
+			if not u.ends_with("/models"):
+				u = u.replace("/chat/completions", "") + "/models"
+			var hdrs := PackedStringArray()
+			if k_limpa != "":
+				hdrs.append("Authorization: Bearer " + k_limpa)
+			_teste_atual = {"provedor": provider, "idx": -1, "chave": k_limpa, "custom": true}
+			if _http_test.request(u, hdrs) != OK:
+				emit_signal("api_key_test_result", provider, false, "Não foi possível conectar à URL informada.")
+		else:
+			_testar_chaves_locais()
+			emit_signal("api_key_test_result", provider, true, "Teste iniciado nas chaves salvas no aparelho.")
 
 func _iniciar_voz_ao_vivo() -> void:
 	if not _modo_celular():

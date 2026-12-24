@@ -22,16 +22,24 @@ var _envio_atual_eh_final: bool = false
 
 var _pcm_16k_bytes: PackedByteArray = PackedByteArray()
 var _passo_acum: float = 0.0
+var _soma_down: float = 0.0
+var _n_down: int = 0
 var _tempo_total: float = 0.0
 var _tempo_silencio: float = 0.0
 var _tempo_desde_parcial: float = 0.0
+var _ruido_base_acum: float = 0.0
+var _ruido_base_n: int = 0
+var _limiar_adaptativo: float = 0.013
+var _houve_voz_desde_ultimo_envio: bool = false
 var _ultimo_texto_parcial: String = ""
 var _gemini_stt_idx: int = 0
 
 const TAXA_ALVO := 16000.0
 const LIMIAR_VOZ_RMS := 0.013
 const SILENCIO_PARA_ENVIAR := 1.25
-const INTERVALO_PARCIAL := 1.35
+const INTERVALO_PARCIAL_GROQ := 1.20
+const INTERVALO_PARCIAL_GEMINI := 3.00
+const JANELA_PARCIAL_GEMINI_BYTES := 256000 # últimos 8s em 16kHz 16-bit mono (economiza banda e evita 429)
 const TEMPO_MAX_SEGUNDOS := 28.0
 
 func configurar(brain_ref: Node) -> void:
@@ -93,9 +101,15 @@ func iniciar() -> void:
 		_capture.clear_buffer()
 	_pcm_16k_bytes.clear()
 	_passo_acum = 0.0
+	_soma_down = 0.0
+	_n_down = 0
 	_tempo_total = 0.0
 	_tempo_silencio = 0.0
 	_tempo_desde_parcial = 0.0
+	_ruido_base_acum = 0.0
+	_ruido_base_n = 0
+	_limiar_adaptativo = LIMIAR_VOZ_RMS
+	_houve_voz_desde_ultimo_envio = false
 	_ultimo_texto_parcial = ""
 	_falou = false
 	_pendente_final = false
@@ -146,28 +160,43 @@ func _process(delta: float) -> void:
 			var v: Vector2 = quadros[i]
 			var mono := clampf((v.x + v.y) * 0.5, -1.0, 1.0)
 			soma_sq += mono * mono
+			# Box-filter averaging (suaviza altas frequências antes do downsample 48kHz -> 16kHz, evitando aliasing)
+			_soma_down += mono
+			_n_down += 1
 			_passo_acum += 1.0
 			if _passo_acum >= razao:
 				_passo_acum -= razao
-				var s16 := int(round(mono * 32767.0))
+				var media := _soma_down / float(maxi(1, _n_down))
+				_soma_down = 0.0
+				_n_down = 0
+				var s16 := int(round(clampf(media, -1.0, 1.0) * 32767.0))
 				if s16 < 0:
 					s16 += 65536
 				_pcm_16k_bytes.append(s16 & 0xFF)
 				_pcm_16k_bytes.append((s16 >> 8) & 0xFF)
 		var rms := sqrt(soma_sq / float(maxi(1, qtd)))
-		if rms >= LIMIAR_VOZ_RMS:
+		# Calibração adaptativa do ruído ambiente nos primeiros 0.25s
+		if _tempo_total <= 0.25 and not _falou:
+			_ruido_base_acum += rms
+			_ruido_base_n += 1
+			var ruido_medio := _ruido_base_acum / float(maxi(1, _ruido_base_n))
+			_limiar_adaptativo = clampf(maxf(LIMIAR_VOZ_RMS, ruido_medio * 2.2), LIMIAR_VOZ_RMS, 0.09)
+		if rms >= _limiar_adaptativo:
 			if not _falou and brain:
 				brain.emit_signal("mic_fase", "captando", "Captando sua voz... escrevendo ao vivo")
 			_falou = true
+			_houve_voz_desde_ultimo_envio = true
 			_tempo_silencio = 0.0
 		elif _falou:
 			_tempo_silencio += delta
 	elif _falou:
 		_tempo_silencio += delta
 
-	# Escrita automática em tempo real enquanto fala!
-	if _falou and not _http_ocupado and _tempo_desde_parcial >= INTERVALO_PARCIAL and _pcm_16k_bytes.size() > 9600:
+	# Escrita automática em tempo real anti-429: só envia parcial se houve fala nova!
+	var interv_parcial := _obter_intervalo_parcial()
+	if _falou and _houve_voz_desde_ultimo_envio and not _http_ocupado and _tempo_desde_parcial >= interv_parcial and _pcm_16k_bytes.size() > 9600:
 		_tempo_desde_parcial = 0.0
+		_houve_voz_desde_ultimo_envio = false
 		_disparar_transcricao(false)
 
 	# Encerra automaticamente quando a pessoa termina de falar (pausa natural)
@@ -196,6 +225,18 @@ func _montar_wav_16k(pcm: PackedByteArray) -> PackedByteArray:
 	sp.put_data(pcm)
 	return sp.data_array
 
+func _tem_groq_ou_openai() -> bool:
+	if brain == null or not brain.has_method("obter_chaves_locais_para_voz"):
+		return false
+	var chs: Dictionary = brain.obter_chaves_locais_para_voz()
+	for p in ["groq", "openai"]:
+		if chs.has(p) and chs[p] is Array and not chs[p].is_empty() and str(chs[p][0]).strip_edges() != "":
+			return true
+	return false
+
+func _obter_intervalo_parcial() -> float:
+	return INTERVALO_PARCIAL_GROQ if _tem_groq_ou_openai() else INTERVALO_PARCIAL_GEMINI
+
 func _disparar_transcricao(eh_final: bool) -> void:
 	if _http_ocupado or _pcm_16k_bytes.size() < 3200 or brain == null:
 		return
@@ -217,11 +258,16 @@ func _disparar_transcricao(eh_final: bool) -> void:
 			if _enviar_whisper_multipart("https://api.openai.com/v1/audio/transcriptions", k_oai, "whisper-1", wav_bytes):
 				return
 
-	# 3. Google Gemini Flash Multimodal Audio (funciona direto com a chave gratuita do Gemini!)
+	# 3. Google Gemini Flash Multimodal Audio (parciais usam só últimos 8s p/ economizar cota e evitar 429)
 	if chs.has("gemini") and chs["gemini"] is Array and not chs["gemini"].is_empty():
 		var k_gem := str(chs["gemini"][0]).strip_edges()
 		if k_gem != "":
-			_enviar_gemini_audio(k_gem, wav_bytes)
+			var wav_gem := wav_bytes
+			if not eh_final and _pcm_16k_bytes.size() > JANELA_PARCIAL_GEMINI_BYTES:
+				var inicio_j := _pcm_16k_bytes.size() - JANELA_PARCIAL_GEMINI_BYTES
+				inicio_j -= inicio_j % 2
+				wav_gem = _montar_wav_16k(_pcm_16k_bytes.slice(inicio_j))
+			_enviar_gemini_audio(k_gem, wav_gem)
 
 func _enviar_whisper_multipart(url: String, chave: String, modelo: String, wav_bytes: PackedByteArray) -> bool:
 	var boundary := "----ZenithVoiceBoundary" + str(Time.get_ticks_msec())
@@ -247,8 +293,11 @@ func _enviar_gemini_audio(chave: String, wav_bytes: PackedByteArray) -> bool:
 		lista_mod = brain.get("_modelos_gemini")
 	_gemini_stt_idx = clampi(_gemini_stt_idx, 0, lista_mod.size() - 1)
 	var mod := str(lista_mod[_gemini_stt_idx])
-	var url := "https://generativelanguage.googleapis.com/v1beta/models/" + mod + ":generateContent?key=" + chave
-	var headers := PackedStringArray(["Content-Type: application/json"])
+	var url := "https://generativelanguage.googleapis.com/v1beta/models/" + mod + ":generateContent"
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: " + chave
+	])
 	var payload := {
 		"contents": [{
 			"role": "user",

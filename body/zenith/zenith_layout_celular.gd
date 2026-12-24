@@ -31,13 +31,18 @@ var fracao_avatar: float = 0.35    # proporção da tela dedicada ao avatar (0.2
 var faixa_avatar := 0              # altura (px) da faixa do avatar, no alto
 var gaveta: Control = null
 var _escurecer: ColorRect = null
-var modo_layout: String = "flutuante" # "flutuante" (janela móvel) | "corpo_todo" (corpo cheio 3D) | "chat" (100% chat) | "topo" (faixa)
+var modo_layout: String = "meio"      # v1.30: padrão "meio" (palco fixo estilo YouTube — não cobre o chat!) | "flutuante" | "corpo_todo" | "chat"
 var modo_avatar: String = "busto"    # mantido para compatibilidade
 var maximizado: bool = false         # true se o avatar está maximizado
 var _btn_modo_ref: Button = null
 var _btn_max_ref: Button = null
 var _cam_pos_base: Vector3 = Vector3.ZERO
 var _menu_btn: Button = null
+
+# v1.30 — Barra inferior fixa de 5 destinos (Chat, Biblioteca, Código, Memórias, Ajustes)
+var _barra_inferior: PanelContainer = null
+var _botoes_nav: Dictionary = {}
+var _aba_nav_ativa: String = "chat"
 
 # Janela Flutuante Móvel (PiP), Modo Meio (estilo YouTube) e Controles de Eixos / Rotação 3D
 var _card_movel: PanelContainer = null
@@ -133,14 +138,19 @@ func aplicar(janela) -> void:
 	_esconder_o_que_e_de_pc()
 	_montar_gaveta()
 	_montar_palco_meio()
+	_montar_barra_inferior()
 	_montar_card_flutuante()
 	_montar_painel_eixos_vrm()
 	_injetar_botoes_vrm_telas()
+	_atualizar_botoes_modo()
 	_posicionar_janela()
 	_configurar_toque_3d.call_deferred()
 	_enquadrar_avatar.call_deferred()
 	_iniciar_teclado()
 	_ligar_voltar()
+	if ui.get("aparencia") != null and ui.aparencia.has_signal("mudou"):
+		if not ui.aparencia.mudou.is_connected(_ao_tema_mudar):
+			ui.aparencia.mudou.connect(_ao_tema_mudar)
 	if ui and ui.get_tree() and ui.get_tree().root:
 		if not ui.get_tree().root.size_changed.is_connected(_ao_tamanho_mudou):
 			ui.get_tree().root.size_changed.connect(_ao_tamanho_mudou)
@@ -228,11 +238,16 @@ func _posicionar_janela() -> void:
 	var teclado: int = maxi(0, _teclado_px)
 	var corpo = ui.get_parent()
 	
-	# Aplica margem segura inferior no painel de entrada do chat para não deixar fresta 3D no rodapé
+	# Aplica margem segura inferior na barra de navegação (ou na entrada quando o teclado abre)
 	var inp = ui.get("input_field")
 	if inp is Control and inp.get_parent() != null and inp.get_parent().get_parent() is MarginContainer:
 		var mc_inp: MarginContainer = inp.get_parent().get_parent()
-		mc_inp.add_theme_constant_override("margin_bottom", 8 + (_margem_baixo() if teclado == 0 else 4))
+		mc_inp.add_theme_constant_override("margin_bottom", 6 if (_barra_inferior != null and teclado == 0) else 8)
+	if _barra_inferior != null and is_instance_valid(_barra_inferior):
+		_barra_inferior.visible = (teclado == 0)
+		var mc_nav := _barra_inferior.get_child(0) if _barra_inferior.get_child_count() > 0 else null
+		if mc_nav is MarginContainer:
+			mc_nav.add_theme_constant_override("margin_bottom", maxi(6, _margem_baixo() - 4))
 	
 	if _palco_meio != null and is_instance_valid(_palco_meio):
 		var mostrar_meio := (modo_layout == "meio")
@@ -293,23 +308,60 @@ func _posicionar_janela() -> void:
 				_bolha_avatar.visible = false
 
 func _estilizar_botao_topo(btn: Button) -> void:
+	var bg_n: Color = ui.BG_SURFACE_2 if ui != null else Color(0.14, 0.16, 0.22)
+	var bg_h: Color = ui.BG_SURFACE_3 if ui != null else Color(0.20, 0.24, 0.32)
+	var brd: Color = ui.BORDER if ui != null else Color(0.28, 0.32, 0.42)
+	var txt: Color = ui.TEXT_PRIMARY if ui != null else Color(0.92, 0.93, 0.96)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.14, 0.16, 0.22, 0.85)
-	sb.border_color = Color(0.28, 0.32, 0.42, 0.70)
+	sb.bg_color = bg_n
+	sb.border_color = brd
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 6
-	sb.content_margin_right = 6
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
 	sb.content_margin_top = 4
 	sb.content_margin_bottom = 4
 	var sb_hover := sb.duplicate()
-	sb_hover.bg_color = Color(0.20, 0.24, 0.32, 0.95)
-	sb_hover.border_color = Color(0.40, 0.45, 0.60, 0.90)
+	sb_hover.bg_color = bg_h
+	sb_hover.border_color = ui.CYAN if ui != null else Color(0.40, 0.45, 0.60)
 	btn.add_theme_stylebox_override("normal", sb)
 	btn.add_theme_stylebox_override("hover", sb_hover)
 	btn.add_theme_stylebox_override("pressed", sb_hover)
 	btn.add_theme_stylebox_override("focus", sb)
-	btn.add_theme_color_override("font_color", Color(0.92, 0.93, 0.96))
+	btn.add_theme_color_override("font_color", txt)
+	btn.add_theme_color_override("font_hover_color", txt)
+
+func _ao_tema_mudar() -> void:
+	if ui == null or not is_instance_valid(ui):
+		return
+	if _palco_meio != null and is_instance_valid(_palco_meio):
+		var sb_p := StyleBoxFlat.new()
+		sb_p.bg_color = ui.BG_BASE
+		sb_p.border_color = ui.BORDER
+		sb_p.border_width_bottom = 1
+		_palco_meio.add_theme_stylebox_override("panel", sb_p)
+	if _painel_eixos != null and is_instance_valid(_painel_eixos):
+		var sb_e := StyleBoxFlat.new()
+		sb_e.bg_color = ui.BG_SURFACE
+		sb_e.border_color = ui.CYAN
+		sb_e.set_border_width_all(1)
+		sb_e.set_corner_radius_all(14)
+		sb_e.shadow_color = Color(0, 0, 0, 0.45)
+		sb_e.shadow_size = 12
+		_painel_eixos.add_theme_stylebox_override("panel", sb_e)
+		_selecionar_aba_eixos(_aba_eixos)
+	if _card_movel != null and is_instance_valid(_card_movel):
+		var sb_c := StyleBoxFlat.new()
+		sb_c.bg_color = Color(ui.BG_SURFACE.r, ui.BG_SURFACE.g, ui.BG_SURFACE.b, 0.94)
+		sb_c.border_color = ui.CYAN
+		sb_c.set_border_width_all(1)
+		sb_c.set_corner_radius_all(14)
+		sb_c.shadow_color = Color(0, 0, 0, 0.48)
+		sb_c.shadow_size = 10
+		_card_movel.add_theme_stylebox_override("panel", sb_c)
+	if _menu_btn != null and is_instance_valid(_menu_btn):
+		_menu_btn.icon = _icone_menu(ui.TEXT_PRIMARY)
+	_atualizar_estilo_barra_inferior()
 
 func _esconder_o_que_e_de_pc() -> void:
 	if ui.get("move_btn") != null:
@@ -318,42 +370,32 @@ func _esconder_o_que_e_de_pc() -> void:
 		ui._btn_atualizar.visible = false
 	if ui.get("quick_ai_selector") != null:
 		ui.quick_ai_selector.visible = false # economiza 150px de largura que estourariam a tela do celular
+	var rx_btn = ui.get("raio_x_btn")
+	if rx_btn is Button:
+		rx_btn.custom_minimum_size = Vector2(ALVO_TOQUE, ALVO_TOQUE)
+		rx_btn.visible = true
 	var titulo = ui.get("title_label")
 	if titulo != null:
 		titulo.custom_minimum_size.x = 0
 		titulo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		titulo.clip_text = true
 		titulo.add_theme_font_size_override("font_size", 16)
-		
-		# Botão rápido de Ajuste de Eixos / Rotação do VRM
-		var btn_eixos_topo := Button.new()
-		btn_eixos_topo.text = "✥"
-		btn_eixos_topo.tooltip_text = "Mover Eixos ou Rotacionar o VRM"
-		btn_eixos_topo.focus_mode = Control.FOCUS_NONE
-		btn_eixos_topo.custom_minimum_size = Vector2(34, 34)
-		btn_eixos_topo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		btn_eixos_topo.add_theme_font_size_override("font_size", 13)
-		_estilizar_botao_topo(btn_eixos_topo)
-		btn_eixos_topo.pressed.connect(func():
-			_tocar_ux("click")
-			alternar_painel_eixos(false))
-		titulo.get_parent().add_child(btn_eixos_topo)
 
-		# Botão seletor de modo do avatar (Janelinha / Meio estilo YouTube / Corpo Cheio / Só Chat)
+		# Botão seletor de modo do avatar (Meio estilo YouTube / Janelinha / Corpo Cheio / Só Chat)
 		var btn_modo := Button.new()
-		btn_modo.text = "📱 Janelinha"
-		btn_modo.tooltip_text = "Alternar modo: Janelinha -> Meio (estilo YouTube) -> Corpo Cheio -> Só Chat"
+		btn_modo.text = "🎬 Meio"
+		btn_modo.tooltip_text = "Alternar modo: Meio (estilo YouTube) -> Corpo Cheio -> Só Chat -> Janelinha"
 		btn_modo.focus_mode = Control.FOCUS_NONE
-		btn_modo.custom_minimum_size = Vector2(96, 34)
+		btn_modo.custom_minimum_size = Vector2(92, ALVO_TOQUE)
 		btn_modo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		btn_modo.add_theme_font_size_override("font_size", 12)
 		_estilizar_botao_topo(btn_modo)
 		btn_modo.pressed.connect(alternar_modo_layout)
 		_btn_modo_ref = btn_modo
 		titulo.get_parent().add_child(btn_modo)
-		
+
 		for c in titulo.get_parent().get_children():
-			if c.get_class() == "Control" and c != titulo and c != _menu_btn and c != btn_modo and c != btn_eixos_topo and c != ui.get("status_dot"):
+			if c.get_class() == "Control" and c != titulo and c != _menu_btn and c != btn_modo and c != rx_btn and c != ui.get("status_dot"):
 				c.visible = false
 	_montar_faixa_de_atividade()
 
@@ -377,23 +419,23 @@ func _montar_faixa_de_atividade() -> void:
 		ativ.reparent(faixa, false)
 		ativ.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ativ.add_theme_font_size_override("font_size", 12)
-		ativ.add_theme_color_override("font_color", Color(0.75, 0.80, 0.90))
-	
+		ativ.add_theme_color_override("font_color", ui.TEXT_SECOND)
+
 	var parar = ui.get("parar_btn")
 	if parar != null:
 		parar.reparent(faixa, false)
-		parar.text = "⏹ Parar"
-		parar.custom_minimum_size = Vector2(74, 26)
+		parar.text = "Parar"
+		parar.custom_minimum_size = Vector2(78, 34)
 		parar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		parar.add_theme_font_size_override("font_size", 11)
+		parar.add_theme_font_size_override("font_size", 12)
 		_estilizar_botao_topo(parar)
-	
+
 	var obs = ui.get("obs_btn")
 	if obs != null:
 		obs.reparent(faixa, false)
-		obs.custom_minimum_size = Vector2(74, 26)
+		obs.custom_minimum_size = Vector2(78, 34)
 		obs.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		obs.add_theme_font_size_override("font_size", 11)
+		obs.add_theme_font_size_override("font_size", 12)
 		_estilizar_botao_topo(obs)
 
 # Uma linha horizontal com margem de 4 px à esquerda (+8 de separação). Os espaçadores têm altura ZERO: com os botões
@@ -513,7 +555,7 @@ func preparar_cartao(card: Control) -> void:
 		return
 	if card == ui.get("settings_card"):
 		_montar_navegacao_configuracoes()
-	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card") or card == ui.get("programacao_card")
+	var cheia: bool = card == ui.get("settings_card") or card == ui.get("memories_card") or card == ui.get("projetos_card") or card == ui.get("programacao_card") or card == ui.get("raio_x_card")
 	var dialogo: bool = card == ui.get("approval_card") or card == ui.get("onboarding_card")
 	if not cheia and not dialogo:
 		return                                   # ex.: o cartão de "carregando avatar" tem tamanho próprio: não mexe
@@ -695,7 +737,7 @@ func _icone_seta(para_esquerda: bool, cor: Color) -> Texture2D:
 # - Grade (GridContainer) com mais de 2 colunas: passa a 2 (ex.: os 10 temas do Estúdio, 5 por linha, viram 2 por linha).
 # - Linha (HBoxContainer) cujos componentes não cabem juntos: eles passam a quebrar para a linha de baixo. A linha
 #   ORIGINAL continua no lugar (só ganha um filho, o "fluxo"), então qualquer código que a esconda/mostre segue valendo.
-const CARTOES := ["settings_card", "memories_card", "projetos_card", "programacao_card", "approval_card", "onboarding_card"]
+const CARTOES := ["settings_card", "memories_card", "projetos_card", "programacao_card", "raio_x_card", "approval_card", "onboarding_card"]
 const MARGEM_DO_CARTAO := 56      # margens internas do cartão + barra de rolagem (px)
 
 func _largura_util() -> float:
@@ -878,6 +920,10 @@ func _ligar_voltar() -> void:
 # Voltar fecha UMA coisa por vez: gaveta -> (seção -> lista) -> tela. A aprovação de ação NÃO fecha com "voltar":
 # negar ou aprovar tem de ser uma escolha explícita. Sem nada aberto, não faz nada (o app não fecha).
 func voltar() -> void:
+	var rx = ui.get("raio_x")
+	if rx != null and rx.overlay != null and rx.overlay.visible:
+		rx.fechar()
+		return
 	if _painel_eixos != null and _painel_eixos.visible:
 		_fechar_painel_eixos()
 		return
@@ -892,11 +938,13 @@ func voltar() -> void:
 			_voltar_para_lista()
 		else:
 			_fechar_tela(ui.settings_overlay)
+			_marcar_aba_nav("chat")
 		return
 	for nome in ["memories_overlay", "projetos_overlay", "programacao_overlay"]:
 		var ov = ui.get(nome)
 		if ov != null and ov.visible:
 			_fechar_tela(ov)
+			_marcar_aba_nav("chat")
 			return
 
 func _fechar_tela(overlay: Control) -> void:
@@ -951,8 +999,8 @@ func _montar_palco_meio() -> void:
 	palco.custom_minimum_size = Vector2(0, 210)
 	palco.visible = (modo_layout == "meio")
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.045, 0.052, 0.072, 1.0)
-	sb.border_color = Color(0.20, 0.34, 0.42, 0.65)
+	sb.bg_color = ui.BG_BASE
+	sb.border_color = ui.BORDER
 	sb.border_width_bottom = 1
 	palco.add_theme_stylebox_override("panel", sb)
 
@@ -977,18 +1025,18 @@ func _montar_palco_meio() -> void:
 	barra_canto.add_theme_constant_override("separation", 6)
 	barra_canto.anchor_left = 1.0
 	barra_canto.anchor_right = 1.0
-	barra_canto.offset_left = -168.0
+	barra_canto.offset_left = -182.0
 	barra_canto.offset_right = -8.0
 	barra_canto.offset_top = 8.0
-	barra_canto.offset_bottom = 36.0
+	barra_canto.offset_bottom = 44.0
 	barra_canto.alignment = BoxContainer.ALIGNMENT_END
 	camada.add_child(barra_canto)
 
 	var btn_aj := Button.new()
 	btn_aj.text = "✥ Eixos"
 	btn_aj.focus_mode = Control.FOCUS_NONE
-	btn_aj.custom_minimum_size = Vector2(68, 26)
-	btn_aj.add_theme_font_size_override("font_size", 11)
+	btn_aj.custom_minimum_size = Vector2(78, 36)
+	btn_aj.add_theme_font_size_override("font_size", 12)
 	_estilizar_botao_topo(btn_aj)
 	btn_aj.pressed.connect(func():
 		_tocar_ux("click")
@@ -998,8 +1046,8 @@ func _montar_palco_meio() -> void:
 	var btn_pip := Button.new()
 	btn_pip.text = "⤢ Janela"
 	btn_pip.focus_mode = Control.FOCUS_NONE
-	btn_pip.custom_minimum_size = Vector2(74, 26)
-	btn_pip.add_theme_font_size_override("font_size", 11)
+	btn_pip.custom_minimum_size = Vector2(84, 36)
+	btn_pip.add_theme_font_size_override("font_size", 12)
 	_estilizar_botao_topo(btn_pip)
 	btn_pip.pressed.connect(func():
 		_tocar_ux("click")
@@ -1013,6 +1061,141 @@ func _montar_palco_meio() -> void:
 	main_col.move_child(palco, area_chat.get_index())
 	_palco_meio = palco
 
+# ═══════════════════════ BARRA INFERIOR FIXA (5 DESTINOS) ═══════════════════════
+func _montar_barra_inferior() -> void:
+	if ui == null or (_barra_inferior != null and is_instance_valid(_barra_inferior)):
+		return
+	var chat_sc = ui.get("chat_scroll")
+	if not (chat_sc is Control) or chat_sc.get_parent() == null:
+		return
+	var main_col: Node = chat_sc.get_parent().get_parent()
+	if main_col == null:
+		return
+
+	var bar := PanelContainer.new()
+	bar.name = "BarraNavegacaoInferior"
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = ui.BG_SURFACE
+	sb.border_color = ui.BORDER
+	sb.border_width_top = 1
+	bar.add_theme_stylebox_override("panel", sb)
+
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_left", 6)
+	m.add_theme_constant_override("margin_right", 6)
+	m.add_theme_constant_override("margin_top", 4)
+	m.add_theme_constant_override("margin_bottom", maxi(6, _margem_baixo() - 4))
+	bar.add_child(m)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	m.add_child(row)
+
+	var destinos := [
+		["chat", "💬\nChat"],
+		["biblioteca", "📚\nBiblio"],
+		["codigo", "💻\nCódigo"],
+		["memorias", "🧠\nMemória"],
+		["ajustes", "⚙\nAjustes"]
+	]
+	_botoes_nav.clear()
+	for d in destinos:
+		var chave: String = str(d[0])
+		var rotulo: String = str(d[1])
+		var b := Button.new()
+		b.text = rotulo
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(48, 50)
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.add_theme_font_size_override("font_size", 11)
+		b.pressed.connect(func():
+			_tocar_ux("click")
+			_selecionar_aba_nav(chave))
+		row.add_child(b)
+		_botoes_nav[chave] = b
+
+	main_col.add_child(bar)
+	_barra_inferior = bar
+	_atualizar_estilo_barra_inferior()
+
+	# Quando qualquer overlay fecha pelo X/Voltar, restaura o destaque "Chat"
+	for ov_nome in ["settings_overlay", "memories_overlay", "projetos_overlay", "programacao_overlay"]:
+		var ov = ui.get(ov_nome)
+		if ov is Control:
+			ov.visibility_changed.connect(func():
+				if not ov.visible and not _algum_overlay_principal_aberto():
+					_marcar_aba_nav("chat"))
+
+func _algum_overlay_principal_aberto() -> bool:
+	for ov_nome in ["settings_overlay", "memories_overlay", "projetos_overlay", "programacao_overlay"]:
+		var ov = ui.get(ov_nome)
+		if ov is Control and ov.visible:
+			return true
+	return false
+
+func _fechar_overlays_nav() -> void:
+	for ov_nome in ["settings_overlay", "memories_overlay", "projetos_overlay", "programacao_overlay"]:
+		var ov = ui.get(ov_nome)
+		if ov is Control and ov.visible:
+			ov.visible = false
+	if gaveta != null and gaveta.visible:
+		fechar_gaveta()
+
+func _marcar_aba_nav(chave: String) -> void:
+	_aba_nav_ativa = chave
+	_atualizar_estilo_barra_inferior()
+
+func _atualizar_estilo_barra_inferior() -> void:
+	if _barra_inferior == null or not is_instance_valid(_barra_inferior) or ui == null:
+		return
+	var sb_bar := StyleBoxFlat.new()
+	sb_bar.bg_color = ui.BG_SURFACE
+	sb_bar.border_color = ui.BORDER
+	sb_bar.border_width_top = 1
+	_barra_inferior.add_theme_stylebox_override("panel", sb_bar)
+	for chave in _botoes_nav.keys():
+		var b: Button = _botoes_nav[chave]
+		if not is_instance_valid(b):
+			continue
+		var ativa: bool = (chave == _aba_nav_ativa)
+		var sb_b := StyleBoxFlat.new()
+		sb_b.bg_color = ui.BG_SURFACE_2 if ativa else Color(0, 0, 0, 0)
+		sb_b.border_color = ui.CYAN if ativa else Color(0, 0, 0, 0)
+		sb_b.border_width_top = 2 if ativa else 0
+		sb_b.set_corner_radius_all(10)
+		sb_b.content_margin_top = 4
+		sb_b.content_margin_bottom = 4
+		b.add_theme_stylebox_override("normal", sb_b)
+		b.add_theme_stylebox_override("hover", sb_b)
+		b.add_theme_stylebox_override("pressed", sb_b)
+		b.add_theme_color_override("font_color", ui.CYAN if ativa else ui.TEXT_MUTED)
+		b.add_theme_color_override("font_hover_color", ui.CYAN if ativa else ui.TEXT_PRIMARY)
+
+func _selecionar_aba_nav(chave: String) -> void:
+	_fechar_overlays_nav()
+	_marcar_aba_nav(chave)
+	match chave:
+		"chat":
+			pass
+		"biblioteca":
+			if ui.get("brain") != null:
+				ui.brain.request_projetos()
+			ui._show_overlay(ui.projetos_overlay, ui.projetos_card)
+		"codigo":
+			ui._show_overlay(ui.programacao_overlay, ui.programacao_card)
+		"memorias":
+			if ui.get("brain") != null:
+				ui.brain.request_memories()
+			ui._show_overlay(ui.memories_overlay, ui.memories_card)
+		"ajustes":
+			if ui.has_method("_sync_adjust_fields"):
+				ui._sync_adjust_fields()
+			if ui.has_method("_refresh_project_avatar_list"):
+				ui._refresh_project_avatar_list()
+			ui._show_overlay(ui.settings_overlay, ui.settings_card)
+
 # ═══════════════════════ CONTROLE FÁCIL DE EIXOS & ROTAÇÃO DO VRM ═══════════════════════
 func _montar_painel_eixos_vrm() -> void:
 	var raiz: Control = ui.get("_raiz_ui")
@@ -1024,8 +1207,8 @@ func _montar_painel_eixos_vrm() -> void:
 	painel.visible = false
 	painel.z_index = 70
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.07, 0.09, 0.13, 0.96)
-	sb.border_color = Color(0.24, 0.78, 0.58, 0.85)
+	sb.bg_color = ui.BG_SURFACE
+	sb.border_color = ui.CYAN
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(14)
 	sb.shadow_color = Color(0, 0, 0, 0.50)
@@ -1098,7 +1281,7 @@ func _montar_painel_eixos_vrm() -> void:
 		var b := Button.new()
 		b.text = str(item[0])
 		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(76, 36)
+		b.custom_minimum_size = Vector2(82, 42)
 		b.add_theme_font_size_override("font_size", 12)
 		_estilizar_botao_topo(b)
 		var cb: Callable = item[1]
@@ -1133,7 +1316,7 @@ func _montar_painel_eixos_vrm() -> void:
 		var b := Button.new()
 		b.text = str(item[0])
 		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(88, 36)
+		b.custom_minimum_size = Vector2(92, 42)
 		b.add_theme_font_size_override("font_size", 12)
 		_estilizar_botao_topo(b)
 		var cb: Callable = item[1]
@@ -1158,14 +1341,14 @@ func _selecionar_aba_eixos(modo: String) -> void:
 		if b == null:
 			continue
 		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color(0.16, 0.56, 0.42, 0.95) if ativo_b else Color(0.13, 0.15, 0.20, 0.85)
-		sb.border_color = Color(0.32, 0.90, 0.68, 0.95) if ativo_b else Color(0.28, 0.32, 0.42, 0.65)
+		sb.bg_color = ui.CYAN if ativo_b else ui.BG_SURFACE_2
+		sb.border_color = ui.CYAN if ativo_b else ui.BORDER
 		sb.set_border_width_all(1)
 		sb.set_corner_radius_all(8)
 		b.add_theme_stylebox_override("normal", sb)
 		b.add_theme_stylebox_override("hover", sb)
 		b.add_theme_stylebox_override("pressed", sb)
-		b.add_theme_color_override("font_color", Color(0.97, 1.0, 0.98) if ativo_b else Color(0.80, 0.84, 0.90))
+		b.add_theme_color_override("font_color", Color("04141a") if ativo_b else ui.TEXT_SECOND)
 
 func _posicionar_painel_eixos() -> void:
 	if _painel_eixos == null or not is_instance_valid(_painel_eixos):
@@ -1323,82 +1506,83 @@ func _montar_card_flutuante() -> void:
 	card.position = _pos_card_flutuante
 	card.clip_contents = true
 	
-	# Estilo translúcido elegante com cantos arredondados e borda ciano
+	# Estilo translúcido acompanhando as cores vivas do Estúdio
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.08, 0.10, 0.15, 0.90)
-	sb.border_color = Color(0.28, 0.48, 0.72, 0.72)
+	sb.bg_color = Color(ui.BG_SURFACE.r, ui.BG_SURFACE.g, ui.BG_SURFACE.b, 0.94)
+	sb.border_color = ui.CYAN
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(14)
 	sb.shadow_color = Color(0, 0, 0, 0.48)
 	sb.shadow_size = 10
 	card.add_theme_stylebox_override("panel", sb)
-	
+
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 2)
 	card.add_child(vb)
-	
-	# Barra de arraste do card (header)
+
+	# Barra de arraste do card (header ergonômico para o dedo)
 	var topo_card := HBoxContainer.new()
-	topo_card.custom_minimum_size.y = 24
+	topo_card.custom_minimum_size.y = 38
+	topo_card.add_theme_constant_override("separation", 4)
 	topo_card.mouse_filter = Control.MOUSE_FILTER_PASS
 	topo_card.gui_input.connect(_ao_gui_input_card)
 	vb.add_child(topo_card)
-	
+
 	var alca := Label.new()
-	alca.text = " ⋮⋮ Zenith"
+	alca.text = " ⋮⋮"
 	alca.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	alca.add_theme_font_size_override("font_size", 10)
-	alca.add_theme_color_override("font_color", Color(0.75, 0.84, 0.96))
+	alca.add_theme_font_size_override("font_size", 12)
+	alca.add_theme_color_override("font_color", ui.TEXT_SECOND)
 	alca.mouse_filter = Control.MOUSE_FILTER_PASS
 	topo_card.add_child(alca)
-	
+
 	# Botão abrir painel Mover Eixos / Rotacionar
 	var btn_eixos := Button.new()
 	btn_eixos.text = "✥"
 	btn_eixos.tooltip_text = "Mover Eixos ou Rotacionar"
 	btn_eixos.focus_mode = Control.FOCUS_NONE
-	btn_eixos.custom_minimum_size = Vector2(22, 20)
-	btn_eixos.add_theme_font_size_override("font_size", 10)
+	btn_eixos.custom_minimum_size = Vector2(34, 34)
+	btn_eixos.add_theme_font_size_override("font_size", 13)
 	_estilizar_botao_topo(btn_eixos)
 	btn_eixos.pressed.connect(func():
 		_tocar_ux("click")
 		alternar_painel_eixos(_avatar_sobre_overlay))
 	topo_card.add_child(btn_eixos)
-	
+
 	# Botão alternar tamanho (P / M / G)
 	var btn_tam := Button.new()
 	btn_tam.text = "⤢"
 	btn_tam.tooltip_text = "Mudar tamanho da Janelinha"
 	btn_tam.focus_mode = Control.FOCUS_NONE
-	btn_tam.custom_minimum_size = Vector2(22, 20)
-	btn_tam.add_theme_font_size_override("font_size", 10)
+	btn_tam.custom_minimum_size = Vector2(34, 34)
+	btn_tam.add_theme_font_size_override("font_size", 13)
 	_estilizar_botao_topo(btn_tam)
 	btn_tam.pressed.connect(func():
 		_tocar_ux("click")
 		_tam_janelinha_idx = (_tam_janelinha_idx + 1) % 3
 		_aplicar_tamanho_janelinha(true))
 	topo_card.add_child(btn_tam)
-	
+
 	# Botão resetar rotação para frente
 	var btn_reset := Button.new()
 	btn_reset.text = "↺"
 	btn_reset.tooltip_text = "Centralizar avatar de frente"
 	btn_reset.focus_mode = Control.FOCUS_NONE
-	btn_reset.custom_minimum_size = Vector2(22, 20)
-	btn_reset.add_theme_font_size_override("font_size", 10)
+	btn_reset.custom_minimum_size = Vector2(34, 34)
+	btn_reset.add_theme_font_size_override("font_size", 13)
 	_estilizar_botao_topo(btn_reset)
 	btn_reset.pressed.connect(func():
 		_tocar_ux("click")
 		_resetar_giro_avatar())
 	topo_card.add_child(btn_reset)
-	
+
 	# Botão minimizar
 	var btn_min := Button.new()
 	btn_min.text = "—"
 	btn_min.tooltip_text = "Minimizar avatar"
 	btn_min.focus_mode = Control.FOCUS_NONE
-	btn_min.custom_minimum_size = Vector2(22, 20)
-	btn_min.add_theme_font_size_override("font_size", 10)
+	btn_min.custom_minimum_size = Vector2(34, 34)
+	btn_min.add_theme_font_size_override("font_size", 13)
 	_estilizar_botao_topo(btn_min)
 	btn_min.pressed.connect(func():
 		_tocar_ux("click")
@@ -1439,9 +1623,9 @@ func _montar_card_flutuante() -> void:
 	bolha.text = "👤"
 	bolha.tooltip_text = "Abrir avatar flutuante"
 	bolha.focus_mode = Control.FOCUS_NONE
-	bolha.custom_minimum_size = Vector2(40, 40)
-	bolha.size = Vector2(40, 40)
-	bolha.position = Vector2(maxf(10.0, float(tela.x) - 50.0), y_ini)
+	bolha.custom_minimum_size = Vector2(48, 48)
+	bolha.size = Vector2(48, 48)
+	bolha.position = Vector2(maxf(10.0, float(tela.x) - 58.0), y_ini)
 	bolha.visible = false
 	_estilizar_botao_topo(bolha)
 	bolha.pressed.connect(func():

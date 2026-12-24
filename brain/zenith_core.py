@@ -105,6 +105,7 @@ COMANDOS_AUTO = ("contexto", "biblia", "modo", "programas", "habilidades", "inte
 # resposta (uma coisa não exclui a outra), por isso fica fora do
 # dicionário ACTION_TAGS (que assume só uma tag por resposta).
 MEMORY_TAG = r"<lembrar>(.*?)</lembrar>"
+TASK_MEMORY_TAG = r"<lembrar_tarefa>(.*?)</lembrar_tarefa>"
 
 
 class ZenithCore:
@@ -1544,18 +1545,30 @@ antes da tag. Nunca esconda o que o código faz.
                 print(f"[Zenith/Memória] desfazer troca: {e}")
 
     def _guardar_fatos(self, resposta: str):
-        """Salva os <lembrar>…</lembrar> da resposta (v26: método único — antes só o caminho principal salvava, e as
-        respostas pós-busca/pós-leitura jogavam o fato fora)."""
+        """Salva os <lembrar>…</lembrar> (perfil) e <lembrar_tarefa>…</lembrar_tarefa> (tarefa < 7 dias)."""
         try:
             resposta = tags_internas.corrigir_tags(resposta or "")
+            salvados = False
             for fato in re.findall(MEMORY_TAG, resposta, re.DOTALL):
                 aid = self._atividade("memoria", "Adicionando à memória", "rodando", fato.strip())
                 try:
                     self.memory.save_fact(fato.strip())
+                    salvados = True
                     self._atividade("memoria", "Memória adicionada", "ok", fato.strip(), id=aid)
                 except Exception as e:
                     print(f"[Zenith/Memória] Não consegui salvar um fato: {e}")
                     self._atividade("memoria", "Não consegui salvar na memória", "erro", f"{fato.strip()}\n\n— Erro —\n{e}", id=aid)
+            for tarefa in re.findall(TASK_MEMORY_TAG, resposta, re.DOTALL):
+                aid = self._atividade("memoria", "Anotando tarefa ativa", "rodando", tarefa.strip())
+                try:
+                    self.memory.save_fact(tarefa.strip(), tipo="tarefa")
+                    salvados = True
+                    self._atividade("memoria", "Tarefa ativa anotada", "ok", tarefa.strip(), id=aid)
+                except Exception as e:
+                    print(f"[Zenith/Memória] Não consegui salvar tarefa: {e}")
+                    self._atividade("memoria", "Não consegui salvar tarefa", "erro", f"{tarefa.strip()}\n\n— Erro —\n{e}", id=aid)
+            if salvados:
+                self._fatos_cache = None
         except Exception as e:
             print(f"[Zenith/Memória] erro lendo fatos da resposta: {e}")
 
@@ -1588,6 +1601,7 @@ antes da tag. Nunca esconda o que o código faz.
         # FEATURE (memória mais organizada): o conteúdo de <lembrar> é só
         # pra memória interna — nunca deve sobrar visível no chat.
         texto = re.sub(MEMORY_TAG, "", texto, flags=re.DOTALL)
+        texto = re.sub(TASK_MEMORY_TAG, "", texto, flags=re.DOTALL)
         texto = re.sub(gestos.TAG_CORPO, "", texto, flags=re.DOTALL | re.IGNORECASE)   # v21
         texto = re.sub(COMANDO_TAG, "", texto, flags=re.DOTALL | re.IGNORECASE)         # v23
         texto = pendencias.remover_tags(texto)                                            # v25
@@ -1761,8 +1775,10 @@ antes da tag. Nunca esconda o que o código faz.
             self._fatos_cache = (agora, texto)
         if not texto:
             return ""
-        return (f"\n\nO QUE VOCÊ SABE SOBRE {user.upper()} (memória permanente — são fatos que ele contou ou que você "
-                f"guardou; use naturalmente, não leia em voz alta):\n{texto}")
+        return (f"\n\nMEMÓRIA EM 3 CAMADAS SOBRE {user.upper()} (CONTEXTO SILENCIOSO DE FUNDO):\n"
+                f"REGRA CRÍTICA: Responda SEMPRE primeiro ao que {user} acabou de dizer agora. "
+                f"NUNCA puxe assunto antigo, tarefa passada ou projeto de dias atrás se {user} não tocou no assunto ou só deu oi. "
+                f"Use o perfil apenas para adaptar seu jeito de falar naturalmente.\n{texto}")
 
     def observar_comentar(self, tipo: str, img_bytes: bytes, motivo: str, anterior: str) -> str:
         """v23 — chamado pelo Observador a cada foto que MUDOU: devolve o comentário (ou [SEM_NOVIDADE])."""

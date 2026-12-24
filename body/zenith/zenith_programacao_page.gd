@@ -290,14 +290,89 @@ func _executar_codigo() -> void:
 	else:
 		_executar_outra_linguagem(codigo, opt_linguagem.get_item_text(opt_linguagem.selected))
 
+const TOKENS_PROIBIDOS_SANDBOX := [
+	"OS.execute", "OS.create_process", "OS.kill", "OS.crash", "OS.shell_open",
+	"DirAccess", "FileAccess", "JavaClassWrapper", "Engine.get_singleton",
+	"ProjectSettings.save", "HTTPClient", "TCPServer", "PacketPeerUDP"
+]
+
+func _validar_sandbox_gdscript(codigo: String) -> String:
+	for tok in TOKENS_PROIBIDOS_SANDBOX:
+		if codigo.find(tok) >= 0:
+			return "⚠ Bloqueado pela trava de segurança do Sandbox: `" + tok + "` não é permitido em scripts rápidos."
+	return ""
+
+func _injetar_guarda_loops(linhas: PackedStringArray, indent_extra: String) -> String:
+	var rx_print := RegEx.new()
+	rx_print.compile("(?<![A-Za-z0-9_.])print\\s*\\(")
+	var out := ""
+	for i in range(linhas.size()):
+		var linha := rx_print.sub(linhas[i], "__z_print(", true)
+		out += indent_extra + linha + "\n"
+		var strip := linha.strip_edges()
+		if (strip.begins_with("while ") or strip.begins_with("for ")) and strip.ends_with(":"):
+			var ws := ""
+			for ch in linha:
+				if ch == "\t" or ch == " ":
+					ws += ch
+				else:
+					break
+			var corpo_indent := indent_extra + ws + "\t"
+			out += corpo_indent + "__z_steps += 1\n"
+			out += corpo_indent + "if __z_steps > 200000:\n"
+			out += corpo_indent + "\t__z_print(\"⚠ Loop interrompido automaticamente (limite de segurança de 200.000 passos).\")\n"
+			out += corpo_indent + "\treturn saidas\n"
+	return out
+
+func _montar_script_sandbox(codigo: String) -> String:
+	var linhas := codigo.replace("\r\n", "\n").split("\n")
+	var defs_topo: PackedStringArray = []
+	var corpo_solto: PackedStringArray = []
+	var em_func := false
+	var tem_main := false
+	var tem_rodar := false
+
+	for linha in linhas:
+		var strip := linha.strip_edges()
+		var sem_indent := (not linha.begins_with("\t") and not linha.begins_with(" "))
+		if sem_indent and (strip.begins_with("func ") or strip.begins_with("static func ")):
+			em_func = true
+			if strip.begins_with("func main("):
+				tem_main = true
+			elif strip.begins_with("func rodar("):
+				tem_rodar = true
+			defs_topo.append(linha)
+		elif em_func:
+			if strip == "" or not sem_indent:
+				defs_topo.append(linha)
+			else:
+				em_func = false
+				corpo_solto.append(linha)
+		else:
+			corpo_solto.append(linha)
+
+	var cab := "extends RefCounted\nvar saidas: Array = []\nvar __z_steps: int = 0\nfunc __z_print(a = \"\", b = null, c = null, d = null):\n\tvar s := str(a)\n\tif b != null: s += \" \" + str(b)\n\tif c != null: s += \" \" + str(c)\n\tif d != null: s += \" \" + str(d)\n\tsaidas.append(s)\n\n"
+	if not defs_topo.is_empty():
+		cab += _injetar_guarda_loops(defs_topo, "") + "\n"
+	cab += "func __zenith_exec():\n"
+	if not corpo_solto.is_empty():
+		cab += _injetar_guarda_loops(corpo_solto, "\t")
+	if tem_main:
+		cab += "\tmain()\n"
+	elif tem_rodar:
+		cab += "\trodar()\n"
+	cab += "\treturn saidas\n"
+	return cab
+
 func _executar_gdscript(codigo: String) -> void:
 	lbl_status.text = "Executando GDScript..."
-	console.text = "=== Executando no Zenith ===\n"
-	var script_completo := "extends RefCounted\nvar saidas: Array = []\nfunc print(msg = \"\"):\n\tsaidas.append(str(msg))\n\nfunc rodar():\n"
-	for linha in codigo.split("\n"):
-		script_completo += "\t" + linha + "\n"
-	script_completo += "\treturn saidas\n"
-
+	console.text = "=== Executando no Zenith (Sandbox v1.30) ===\n"
+	var aviso_seg := _validar_sandbox_gdscript(codigo)
+	if not aviso_seg.is_empty():
+		console.text += aviso_seg + "\n"
+		lbl_status.text = "Bloqueado por segurança."
+		return
+	var script_completo := _montar_script_sandbox(codigo)
 	var sc := GDScript.new()
 	sc.source_code = script_completo
 	var err := sc.reload()
@@ -306,7 +381,7 @@ func _executar_gdscript(codigo: String) -> void:
 		lbl_status.text = "Erro de sintaxe."
 		return
 	var instancia = sc.new()
-	var res = instancia.rodar()
+	var res = instancia.__zenith_exec()
 	if res is Array and not res.is_empty():
 		for s in res:
 			console.text += str(s) + "\n"

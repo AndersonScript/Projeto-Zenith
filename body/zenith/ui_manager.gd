@@ -46,6 +46,13 @@ var saude_page: RefCounted
 var desempenho_page: RefCounted
 var email_page: RefCounted                                    # v1.20 — Ponte por E-mail (Celular <-> PC)                               # v1.11 (port celular) — tela de Desempenho (ver _montar_desempenho)
 var layout_celular: RefCounted = null                         # v1.12 (port celular) — layout em pé (ver _aplicar_layout_celular)
+var raio_x: RefCounted = null                                 # v1.30 — painel expansível "ⓘ Raio-X da Zenith"
+var raio_x_btn: Button = null
+var raio_x_overlay: Control = null
+var raio_x_card: PanelContainer = null
+var _gif_loader: Node = null                                  # v1.30 — decodificador offline nativo de GIF animado
+var _conv_search_field: LineEdit = null                       # v1.30 — busca instantânea nas conversas
+var _all_conversations_cache: Array = []
 const Cartoes := preload("res://zenith_cartoes.gd")          # v1.3 — cartões de atividade no chat
 var cartoes: RefCounted
 var settings_tabs: TabContainer
@@ -93,7 +100,8 @@ var ai_btn_remove: Button
 var ai_shortcuts_row: VBoxContainer
 var ai_shortcuts_box: HFlowContainer
 var _migracao_avatar_avisada: bool = false   # v19: a mensagem de migração aparecia 2x (settings_data chega 2x)
-var status_dot: ColorRect
+var status_dot: Panel
+var _status_dot_style: StyleBoxFlat = null
 var status_label: Label
 var move_btn: Button
 var obs_btn: Button   # v23: aparece só enquanto ela observa a câmera/tela (🔴 Parar observação)
@@ -516,6 +524,23 @@ func _build_root():
 	avatar_loading_overlay.visible = false
 	root.add_child(avatar_loading_overlay)
 
+	# v1.30 — decodificador nativo de GIF animado (funciona 100% offline no PC e no Android)
+	if ResourceLoader.exists("res://zenith_gif_loader.gd"):
+		var gif_sc = load("res://zenith_gif_loader.gd")
+		if gif_sc != null:
+			_gif_loader = gif_sc.new()
+			_gif_loader.name = "ZenithGifLoader"
+			add_child(_gif_loader)
+
+	# v1.30 — painel expansível "ⓘ Raio-X da Zenith"
+	if ResourceLoader.exists("res://zenith_raio_x.gd"):
+		var rx_sc = load("res://zenith_raio_x.gd")
+		if rx_sc != null:
+			raio_x = rx_sc.new()
+			raio_x.montar(self, brain, root)
+			raio_x_overlay = raio_x.overlay
+			raio_x_card = raio_x.card
+
 
 # CORREÇÃO (multi-monitor — causa confirmada do vão preto no chat quando
 # a Central de Controle fica atravessada entre dois monitores ao mesmo
@@ -686,6 +711,18 @@ func _build_sidebar() -> PanelContainer:
 	rotulo_margem.add_child(rotulo_conv)
 	sidebar.add_child(rotulo_margem)
 
+	_conv_search_field = LineEdit.new()
+	_conv_search_field.placeholder_text = "🔍 Buscar nas conversas..."
+	_conv_search_field.clear_button_enabled = true
+	_conv_search_field.custom_minimum_size.y = 34
+	_conv_search_field.add_theme_stylebox_override("normal", _panel_style(BG_SURFACE_2, 8, BORDER, 1))
+	_conv_search_field.add_theme_stylebox_override("focus", _panel_style(BG_SURFACE_2, 8, CYAN, 1))
+	_conv_search_field.add_theme_color_override("font_color", TEXT_PRIMARY)
+	_conv_search_field.add_theme_color_override("font_placeholder_color", TEXT_MUTED)
+	_conv_search_field.add_theme_font_size_override("font_size", 12)
+	_conv_search_field.text_changed.connect(func(_t): _render_conversations_list())
+	sidebar.add_child(_conv_search_field)
+
 	var scroll = ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sidebar.add_child(scroll)
@@ -707,10 +744,31 @@ func _build_sidebar() -> PanelContainer:
 
 
 func _on_conversations_list(items: Array):
+	_all_conversations_cache = items.duplicate(true)
+	_render_conversations_list()
+
+
+func _render_conversations_list() -> void:
+	if not conv_list_box or not is_instance_valid(conv_list_box):
+		return
 	for c in conv_list_box.get_children():
 		c.queue_free()
-	for item in items:
+	var filtro := ""
+	if _conv_search_field != null and is_instance_valid(_conv_search_field):
+		filtro = _conv_search_field.text.strip_edges().to_lower()
+	var itens_filtrados: Array = _all_conversations_cache
+	if filtro != "" and brain != null and brain.has_method("buscar_conversas_local"):
+		itens_filtrados = brain.buscar_conversas_local(filtro)
+	elif filtro != "":
+		itens_filtrados = []
+		for item in _all_conversations_cache:
+			var t_low := String(item.get("title", "")).to_lower()
+			var p_low := String(item.get("preview", "")).to_lower()
+			if t_low.find(filtro) >= 0 or p_low.find(filtro) >= 0:
+				itens_filtrados.append(item)
+	for item in itens_filtrados:
 		conv_list_box.add_child(_build_conversation_row(item))
+	for item in _all_conversations_cache:
 		if item.get("id", "") == active_conv_id:          # v1.7: renomear a conversa aberta atualiza o título lá em cima
 			_atualizar_titulo(String(item.get("title", "")))
 
@@ -817,9 +875,8 @@ func _on_conversation_loaded(id: String, title: String, messages: Array):
 		c.queue_free()
 	for m in messages:
 		_add_bubble(String(m.get("text", "")), String(m.get("sender", "ai")), String(m.get("ts", "")))
-	var eh_celular: bool = OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular")
-	if brain and not eh_celular:
-		brain.request_conversations()  # atualiza destaque de "ativa" na lista
+	if brain:
+		brain.request_conversations()  # atualiza destaque de "ativa" na lista (PC e celular)
 
 
 # ================= TOPO =================
@@ -850,9 +907,10 @@ func _build_topbar() -> PanelContainer:
 	spacer.custom_minimum_size.x = 8
 	hbox.add_child(spacer)
 
-	status_dot = ColorRect.new()
-	status_dot.color = RED
-	status_dot.custom_minimum_size = Vector2(9, 9)
+	status_dot = Panel.new()
+	_status_dot_style = _panel_style(RED, 999)
+	status_dot.add_theme_stylebox_override("panel", _status_dot_style)
+	status_dot.custom_minimum_size = Vector2(10, 10)
 	status_dot.mouse_filter = Control.MOUSE_FILTER_PASS
 	status_dot.tooltip_text = "Desconectado do Cérebro"
 	status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -887,6 +945,19 @@ func _build_topbar() -> PanelContainer:
 				and String(opts[quick_ai_selector.selected]) != "":
 			brain.save_settings({"active_ai": opts[quick_ai_selector.selected]}))
 	hbox.add_child(quick_ai_selector)
+
+	# v1.30 — Botão "ⓘ Raio-X da Zenith" (sempre acessível no topo, PC e Celular)
+	raio_x_btn = _make_button("ⓘ", BG_SURFACE_2, BG_SURFACE_3, CYAN)
+	raio_x_btn.custom_minimum_size = Vector2(36, 36)
+	raio_x_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	raio_x_btn.add_theme_font_size_override("font_size", 15)
+	for est in ["normal", "hover", "pressed"]:
+		raio_x_btn.add_theme_stylebox_override(est, _panel_style(BG_SURFACE_3 if est != "normal" else BG_SURFACE_2, 18, BORDER, 1))
+	raio_x_btn.tooltip_text = "Raio-X da Zenith (IA ativa, memória, voz, segurança e FPS)"
+	raio_x_btn.pressed.connect(func():
+		if raio_x != null:
+			raio_x.abrir())
+	hbox.add_child(raio_x_btn)
 
 	# Botão "Mover Zenith" — volta a fazer sentido agora que o Corpo é
 	# uma janela flutuante separada de novo. Chama akira_body direto
@@ -1016,12 +1087,17 @@ func _toggle_adjust_drag():
 		adjust_drag_btn.add_theme_stylebox_override("normal", _panel_style(BG_SURFACE_2, 8))
 
 
+func _set_status_dot_color(cor: Color) -> void:
+	if _status_dot_style != null:
+		_status_dot_style.bg_color = cor
+
+
 func _on_connection_changed(connected: bool):
 	if connected and chaves_page and chaves_page.pendente:     # v1.1: a página Chaves pediu antes de o Cérebro conectar
 		chaves_page.pedir()
 	var em_celular: bool = OS.get_name() == "Android" or OS.get_cmdline_user_args().has("--layout-celular")
 	var conectado_pc: bool = brain != null and brain.has_method("is_connected_to_brain") and brain.is_connected_to_brain()
-	status_dot.color = GREEN if (connected or em_celular) else RED
+	_set_status_dot_color(GREEN if (connected or em_celular) else RED)
 	if em_celular and not conectado_pc:
 		status_label.text = "no celular"
 		status_dot.tooltip_text = "Zenith ativa no aparelho celular"
@@ -1834,13 +1910,12 @@ func _build_input_bar() -> PanelContainer:
 	mic_btn.pressed.connect(_toggle_mic)
 	hbox.add_child(mic_btn)
 
-	var send_btn = _make_button("Enviar", CYAN, CYAN_DIM, Color("04141a"))
-	Icones.aplicar(send_btn, "enviar", Color("04141a"))
-	send_btn.text = ""                                   # v1.7: botão redondo só com a seta
-	send_btn.custom_minimum_size = Vector2(40, 40)
+	var send_btn = _make_button("", CYAN, CYAN_DIM, Color("04141a"))
+	Icones.so_icone(send_btn, "enviar", Color("04141a"))
+	send_btn.custom_minimum_size = Vector2(44, 44)
 	send_btn.tooltip_text = "Enviar (Enter)"
 	for est in ["normal", "hover", "pressed"]:
-		send_btn.add_theme_stylebox_override(est, _panel_style(CYAN_DIM if est != "normal" else CYAN, 20))
+		send_btn.add_theme_stylebox_override(est, _panel_style(CYAN_DIM if est != "normal" else CYAN, 22))
 	send_btn.pressed.connect(_send)
 	hbox.add_child(send_btn)
 	hbox.move_child(attach_btn, 0)                       # v1.7: o clipe passa para o começo da pílula
@@ -2333,6 +2408,8 @@ func _on_memories_list(items: Array):
 		var texto = String(item.get("text", ""))
 		var quando = String(item.get("timestamp", ""))
 		var tipo = String(item.get("mem_type", "chat_raw"))
+		var status_mem = String(item.get("status", "ativa"))
+		var mem_id = String(item.get("id", ""))
 
 		var row = PanelContainer.new()
 		row.add_theme_stylebox_override("panel", _panel_style(BG_SURFACE_2, 8))
@@ -2346,13 +2423,21 @@ func _on_memories_list(items: Array):
 		pad.add_child(inner)
 		row.add_child(pad)
 
-		# FEATURE (memória mais organizada): selo mostrando se é um fato
-		# permanente, um resumo de conversas antigas, ou conversa crua
-		# recente — só cosmético, não muda nada por baixo dos panos.
+		# v1.30 — Memória em 3 Camadas: Perfil Permanente, Tarefa Ativa (<7 dias), Tarefa Concluída, Resumo e Conversa
 		var topo_row = HBoxContainer.new()
 		topo_row.add_theme_constant_override("separation", 6)
 		var selo = Label.new()
 		match tipo:
+			"perfil":
+				selo.text = "⭐ Perfil permanente (contexto silencioso)"
+				selo.add_theme_color_override("font_color", CYAN)
+			"tarefa":
+				if status_mem == "concluida":
+					selo.text = "✅ Tarefa concluída (arquivada)"
+					selo.add_theme_color_override("font_color", GREEN)
+				else:
+					selo.text = "📌 Tarefa / assunto ativo (expira em 7 dias)"
+					selo.add_theme_color_override("font_color", Color("f5a257"))
 			"fact":
 				selo.text = "⭐ Fato lembrado"
 				selo.add_theme_color_override("font_color", CYAN)
@@ -2376,22 +2461,34 @@ func _on_memories_list(items: Array):
 		var texto_lbl = Label.new()
 		texto_lbl.text = texto
 		texto_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		texto_lbl.add_theme_color_override("font_color", TEXT_PRIMARY)
+		texto_lbl.add_theme_color_override("font_color", TEXT_MUTED if status_mem == "concluida" else TEXT_PRIMARY)
 		texto_lbl.add_theme_font_size_override("font_size", 12)
 		inner.add_child(texto_lbl)
 
+		var acoes_mem = HBoxContainer.new()
+		acoes_mem.add_theme_constant_override("separation", 8)
+		inner.add_child(acoes_mem)
+
 		var ask_btn = _make_button("Perguntar sobre isso", BG_SURFACE_3, CYAN_DIM, TEXT_PRIMARY)
-		ask_btn.custom_minimum_size.y = 26
-		# Pega só um pedacinho da lembrança pra não jogar o texto
-		# inteiro de volta pra ela — é só um gatilho pro recall entrar
-		# em ação, igual perguntaria numa conversa normal.
+		ask_btn.custom_minimum_size.y = 32
+		ask_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var trecho = texto.substr(0, 60)
 		ask_btn.pressed.connect(func():
 			_hide_overlay(memories_overlay)
 			if input_field:
 				input_field.text = "Você lembra dessa conversa? \"" + trecho + "...\""
 				input_field.grab_focus())
-		inner.add_child(ask_btn)
+		acoes_mem.add_child(ask_btn)
+
+		if mem_id != "" and status_mem != "concluida" and (tipo == "tarefa" or tipo == "fact"):
+			var ok_btn = _make_button("✓ Concluir", Color(0.10, 0.34, 0.24), Color(0.14, 0.44, 0.30), Color("e6fff5"))
+			ok_btn.custom_minimum_size = Vector2(102, 32)
+			ok_btn.tooltip_text = "Marca este assunto como resolvido para a Zenith não puxar ele de volta"
+			var id_capturado: String = mem_id
+			ok_btn.pressed.connect(func():
+				if brain and brain.has_method("concluir_memoria"):
+					brain.concluir_memoria(id_capturado))
+			acoes_mem.add_child(ok_btn)
 
 
 # ================= CONFIGURAÇÕES =================
@@ -4117,17 +4214,26 @@ func _apply_wallpaper(path: String):
 	wallpaper_rect.visible = false
 	wallpaper_video.visible = false
 	wallpaper_video.stop()
+	if _gif_loader != null and _gif_loader.has_method("parar"):
+		_gif_loader.parar()
 	_wp_parar_quadros()
 	_wp_origem_pedida = ""
 
 	if path == "" or not FileAccess.file_exists(path):
 		return
 
-	# v20 — QUALQUER imagem ou vídeo: o que o Godot lê direto (PNG/JPG/WEBP/BMP/TGA e .ogv) é
-	# usado na hora; o resto (MP4, MOV, MKV, AVI, WEBM, GIF, TIFF, ICO...) é pedido ao Cérebro,
-	# que converte (sem ffmpeg) e responde com "wallpaper_ready".
+	# v1.30 — GIF animado funciona 100% offline no PC e no Android via ZenithGifLoader;
+	# PNG/JPG/WEBP/BMP/TGA e .ogv carregam nativamente; formatos de vídeo raros pedem ao Cérebro.
 	var ext = path.get_extension().to_lower()
-	if ext == "ogv":
+	if ext == "gif":
+		if _gif_loader != null and _gif_loader.has_method("carregar_em") and _gif_loader.carregar_em(wallpaper_rect, path):
+			return
+		if brain and brain.has_method("send_to_brain") and brain.is_connected_to_brain():
+			_wp_origem_pedida = path
+			brain.send_to_brain({"action": "prepare_wallpaper", "path": path})
+		else:
+			_add_bubble("⚠ Não consegui decodificar este GIF — verifique se o arquivo não está corrompido.", "ai")
+	elif ext == "ogv":
 		_wp_tocar_ogv(path)
 	elif ext in ["png", "jpg", "jpeg", "webp", "bmp", "tga"]:
 		if not _wp_mostrar_imagem(path):

@@ -72,29 +72,85 @@ class ZenithMemory:
             print(f"[Zenith/Memória] não consegui desfazer a troca {id_}: {e}")
             return False
 
-    # FEATURE (memória mais organizada — fato permanente): usado quando a
-    # IA marca algo como digno de lembrar de verdade (ver <lembrar> em
-    # zenith_core.py) — nome, preferência, projeto em andamento, decisão
-    # tomada. Fica marcado "fact" e NUNCA é apagado/resumido pela poda
-    # automática (ver _prune_if_needed) — só a troca crua do dia a dia é.
-    def save_fact(self, fact_text: str):
+    # v1.30 — Memória em 3 Camadas:
+    #   1) "perfil"  — fatos permanentes e silenciosos (nome, preferências, hardware, estilo)
+    #   2) "tarefa"  — assunto/tarefa em andamento; expira automaticamente após 7 dias ou ao clicar em "✓ Concluir"
+    #   3) "chat_raw" / "chat_summary" — histórico pesquisável sob demanda (sempre respeitando dist_max)
+    _PALAVRAS_TAREFA = (
+        "trabalhando", "fazendo", "arrumar", "consertar", "corrigir", "erro", "bug",
+        "pendência", "pendencia", "falta", "preciso", "precisa", "terminar", "entregar",
+        "hoje", "amanhã", "amanha", "essa semana", "testando", "rodando", "problema",
+        "defeito", "atualizar", "publicar", "instalar", "configurar", "tentando",
+        "estava", "estou mexendo", "implementar", "criar um", "criar uma",
+    )
+
+    @classmethod
+    def _classificar_tipo(cls, texto: str, tipo_forcado: str = None) -> str:
+        if tipo_forcado in ("perfil", "tarefa"):
+            return tipo_forcado
+        low = texto.lower()
+        for kw in cls._PALAVRAS_TAREFA:
+            if kw in low:
+                return "tarefa"
+        return "perfil"
+
+    @staticmethod
+    def _dias_passados(ts_iso: str) -> float:
+        if not ts_iso:
+            return 0.0
+        try:
+            dt = datetime.fromisoformat(str(ts_iso).split(".")[0])
+            return max(0.0, (datetime.now() - dt).total_seconds() / 86400.0)
+        except Exception:
+            return 0.0
+
+    def save_fact(self, fact_text: str, tipo: str = None):
         from brain import zenith_segredos as _segredos
         fact_text = _segredos.mascarar(fact_text.strip())
         if not fact_text:
             return
-        # v23: não grava o mesmo fato duas vezes (a IA repete <lembrar> com frequência)
+        tipo_final = self._classificar_tipo(fact_text, tipo)
+        # v23/v1.30: não grava o mesmo fato duas vezes (a IA repete <lembrar> com frequência)
         try:
             norma = " ".join(fact_text.lower().split())
-            existentes = self.collection.get(where={"type": "fact"}, include=["documents"])
-            for doc in (existentes.get("documents") or []):
-                if " ".join(str(doc).lower().split()) == norma:
-                    return
+            existentes = self.collection.get(include=["documents", "metadatas"])
+            for doc, meta in zip(existentes.get("documents") or [], existentes.get("metadatas") or []):
+                t_m = (meta or {}).get("type", "")
+                if t_m in ("fact", "perfil", "tarefa") and (meta or {}).get("status", "ativa") != "concluida":
+                    if " ".join(str(doc).lower().split()) == norma:
+                        return
         except Exception:
             pass
         self.collection.add(
             documents=[fact_text],
-            metadatas=[{"timestamp": datetime.now().isoformat(), "type": "fact"}],
+            metadatas=[{"timestamp": datetime.now().isoformat(), "type": tipo_final, "status": "ativa"}],
             ids=[str(uuid.uuid4())])
+
+    def concluir_memoria(self, mem_id: str) -> bool:
+        """v1.30 — Marca uma memória/tarefa como concluída para nunca mais ser puxada de volta no prompt."""
+        mem_id = str(mem_id or "").strip()
+        if not mem_id:
+            return False
+        try:
+            res = self.collection.get(ids=[mem_id], include=["documents", "metadatas"])
+            ids = res.get("ids") or []
+            if not ids:
+                return False
+            doc = (res.get("documents") or [""])[0]
+            meta = dict((res.get("metadatas") or [{}])[0] or {})
+            meta["status"] = "concluida"
+            meta["concluida_em"] = datetime.now().isoformat()
+            if meta.get("type") == "fact":
+                meta["type"] = "tarefa"
+            if hasattr(self.collection, "update"):
+                self.collection.update(ids=[mem_id], metadatas=[meta])
+            else:
+                self.collection.delete(ids=[mem_id])
+                self.collection.add(documents=[doc], metadatas=[meta], ids=[mem_id])
+            return True
+        except Exception as e:
+            print(f"[Zenith/Memória] Erro ao concluir memória {mem_id}: {e}")
+            return False
 
     def _cfg(self, chave: str, padrao):
         try:
@@ -104,29 +160,33 @@ class ZenithMemory:
             return padrao
 
     def recall(self, query: str, n_results: int = 6) -> str:
-        """v24 — UMA consulta ao banco (um só cálculo de embedding; na v23 eram três, e isso pesava em PC lento).
-        Pega os ~16 mais parecidos de qualquer tipo, descarta o que está longe demais do assunto
-        (`memoria_dist_max`, padrão 1.25) e devolve até `memoria_recall_n`: FATOS primeiro (têm bônus), depois
-        resumos, depois conversas cruas."""
+        """v1.30 — Busca semântica com filtro estrito de relevância (`dist <= dist_max` para TODOS os tipos,
+        sem exceção para 'fact'), ignorando tarefas concluídas e tarefas expiradas (> 7 dias)."""
         try:
             if self.collection.count() == 0:
                 return ""
             n_results = int(self._cfg("memoria_recall_n", n_results))
             dist_max = float(self._cfg("memoria_dist_max", 1.25))
+            max_dias_tarefa = float(self._cfg("memoria_tarefa_dias", 7.0))
             r = self.collection.query(query_texts=[query], n_results=16, include=["documents", "distances", "metadatas"])
             docs = (r.get("documents") or [[]])[0]
             dists = (r.get("distances") or [[]])[0] if r.get("distances") else [0.0] * len(docs)
             metas = (r.get("metadatas") or [[]])[0] if r.get("metadatas") else [{}] * len(docs)
-            bonus = {"fact": 0.25, "chat_summary": 0.1}
+            bonus = {"perfil": 0.20, "fact": 0.20, "tarefa": 0.15, "chat_summary": 0.10}
             achados = []
             for doc, dist, meta in zip(docs, dists, metas):
-                tipo = (meta or {}).get("type", "chat_raw")
+                m = meta or {}
+                tipo = m.get("type", "chat_raw")
+                if m.get("status", "ativa") == "concluida":
+                    continue
+                if tipo == "tarefa" and self._dias_passados(m.get("timestamp", "")) > max_dias_tarefa:
+                    continue
                 achados.append((float(dist) - bonus.get(tipo, 0.0), float(dist), tipo, str(doc)))
             achados.sort(key=lambda a: a[0])
-            vistos, saida, n_fatos = set(), [], 0
+            vistos, saida = set(), []
             for _, dist, tipo, doc in achados:
                 chave = " ".join(doc.lower().split())
-                if chave in vistos or (dist > dist_max and tipo != "fact"):
+                if chave in vistos or dist > dist_max:
                     continue
                 vistos.add(chave)
                 saida.append(doc)
@@ -138,47 +198,78 @@ class ZenithMemory:
             return ""
 
     def fatos_fixos(self, max_chars: int = 2000) -> str:
-        """v23 — o que ela SABE sobre a pessoa, sempre à mão: os fatos permanentes (<lembrar>), mais recentes
-        primeiro, até `max_chars`. Vai no prompt do sistema de TODA mensagem (memória "implantada")."""
+        """v1.30 — Memória em 3 camadas no prompt:
+        - Perfil permanente (contexto silencioso)
+        - Tarefas/assuntos ativos (< 7 dias e não concluídos). Tarefas antigas ou concluídas NÃO entram mais!"""
         try:
             max_chars = int(self._cfg("memoria_fatos_fixos_chars", max_chars))
+            max_dias_tarefa = float(self._cfg("memoria_tarefa_dias", 7.0))
             if max_chars <= 0 or self.collection.count() == 0:
                 return ""
-            tudo = self.collection.get(where={"type": "fact"}, include=["documents", "metadatas"])
+            tudo = self.collection.get(include=["documents", "metadatas"])
             pares = list(zip(tudo.get("documents") or [], tudo.get("metadatas") or []))
             pares.sort(key=lambda p: (p[1] or {}).get("timestamp", ""), reverse=True)
-            linhas, usado = [], 0
-            for doc, _meta in pares:
-                linha = "- " + " ".join(str(doc).split())
-                if usado + len(linha) > max_chars:
-                    break
-                linhas.append(linha)
-                usado += len(linha) + 1
-            return "\n".join(linhas)
+            perfil_linhas, tarefa_linhas = [], []
+            usado = 0
+            for doc, meta in pares:
+                m = meta or {}
+                tipo = m.get("type", "chat_raw")
+                if tipo not in ("perfil", "tarefa", "fact"):
+                    continue
+                if m.get("status", "ativa") == "concluida":
+                    continue
+                texto_limpo = " ".join(str(doc).split())
+                if not texto_limpo:
+                    continue
+                idade = self._dias_passados(m.get("timestamp", ""))
+                # Migração suave de fatos legados ("fact"): se parecer tarefa antiga (> 7 dias), expira!
+                tipo_efetivo = tipo if tipo in ("perfil", "tarefa") else self._classificar_tipo(texto_limpo)
+                if tipo_efetivo == "tarefa":
+                    if idade > max_dias_tarefa:
+                        continue
+                    linha = "- " + texto_limpo
+                    if usado + len(linha) > max_chars:
+                        continue
+                    tarefa_linhas.append(linha)
+                    usado += len(linha) + 1
+                else:
+                    linha = "- " + texto_limpo
+                    if usado + len(linha) > max_chars:
+                        continue
+                    perfil_linhas.append(linha)
+                    usado += len(linha) + 1
+            blocos = []
+            if perfil_linhas:
+                blocos.append("[PERFIL PERMANENTE — contexto silencioso]:\n" + "\n".join(perfil_linhas))
+            if tarefa_linhas:
+                blocos.append("[TAREFAS/ASSUNTOS RECENTES (< 7 dias) — só comente se o usuário perguntar]:\n" + "\n".join(tarefa_linhas))
+            return "\n\n".join(blocos)
         except Exception as e:
             print(f"[Zenith] Erro lendo fatos fixos: {e}")
             return ""
 
     def list_recent(self, limit: int = 30) -> list:
-        """FEATURE (mostrar o que ela lembra): a memória semântica
-        (recall) só busca contexto POR TRÁS DOS PANOS pra cada
-        resposta — não existia um jeito de simplesmente OLHAR o que
-        já foi guardado. Isso alimenta o painel "🧠 Memórias" no
-        Corpo: pega tudo do ChromaDB e devolve as mais recentes
-        primeiro, com um resuminho de cada uma."""
+        """Alimenta o painel '🧠 Memórias' no Corpo, expondo id, tipo (perfil/tarefa/chat_summary/chat_raw) e status."""
         try:
             if self.collection.count() == 0:
                 return []
             tudo = self.collection.get(include=["documents", "metadatas"])
+            ids = tudo.get("ids") or []
+            docs = tudo.get("documents") or []
+            metas = tudo.get("metadatas") or []
             itens = []
-            for doc, meta in zip(tudo.get("documents", []), tudo.get("metadatas", [])):
+            for idx, (doc, meta) in enumerate(zip(docs, metas)):
+                m = meta or {}
+                mem_id = str(ids[idx]) if idx < len(ids) else ""
+                tipo = m.get("type", "chat_raw")
+                if tipo == "fact":
+                    tipo = self._classificar_tipo(str(doc))
                 itens.append({
+                    "id": mem_id,
                     "text": doc,
-                    "timestamp": (meta or {}).get("timestamp", ""),
-                    # FEATURE (memória mais organizada): "fact" | "chat_summary" |
-                    # "chat_raw" — deixa o painel "🧠 Memórias" mostrar cada tipo
-                    # diferente (ver _on_memories_list em ui_manager.gd).
-                    "mem_type": (meta or {}).get("type", "chat_raw"),
+                    "timestamp": m.get("timestamp", ""),
+                    "mem_type": tipo,
+                    "status": m.get("status", "ativa"),
                 })
             itens.sort(key=lambda i: i["timestamp"], reverse=True)
             return itens[:limit]

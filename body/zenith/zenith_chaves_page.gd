@@ -18,27 +18,6 @@ var _testes: Dictionary = {}        # "provedor:idx" -> {"ok", "msg"}
 var _aviso_projeto: Dictionary = {} # provedor -> texto do aviso de cota por projeto
 var pendente: bool = false          # pediu o estado e ainda não chegou (repete quando o Cérebro conectar)
 
-const CHAVES_LOCAL_PATH := "user://chaves_local.json"
-
-func _salvar_chave_local(id: String, chave: String) -> void:
-	var dados := _carregar_chaves_locais()
-	if not dados.has(id):
-		dados[id] = []
-	if not chave in dados[id]:
-		dados[id].append(chave)
-	var f = FileAccess.open(CHAVES_LOCAL_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(dados))
-
-func _carregar_chaves_locais() -> Dictionary:
-	if not FileAccess.file_exists(CHAVES_LOCAL_PATH):
-		return {}
-	var f = FileAccess.open(CHAVES_LOCAL_PATH, FileAccess.READ)
-	if not f:
-		return {}
-	var parsed = JSON.parse_string(f.get_as_text())
-	return parsed if parsed is Dictionary else {}
-
 func montar(ui_node: Node, brain_node: Node, v: VBoxContainer) -> void:
 	ui = ui_node
 	brain = brain_node
